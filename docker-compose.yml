@@ -2,8 +2,6 @@ services:
   app_1:
     build: .
     image: parchi:latest
-    ports:
-      - "8080:8080"
     depends_on:
       - redis
     environment:
@@ -16,8 +14,6 @@ services:
   app_2:
     build: .
     image: parchi:latest
-    ports:
-      - "8081:8081"
     depends_on:
       - redis
     environment:
@@ -37,13 +33,11 @@ services:
   nginx:
     build:
       context: ./nginx
-    container_name: nginx
+    container_name: parchi-nginx
     ports:
-      - "80:80"
-      - "443:443"
+      - "127.0.0.1:9000:80"
     volumes:
       - ./nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro
-      - /etc/letsencrypt:/etc/letsencrypt:ro
     depends_on:
       - app_1
       - app_2

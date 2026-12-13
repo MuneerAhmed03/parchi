@@ -1,5 +1,5 @@
-import { randomInt } from 'node:crypto';
-import type { Card as Chit } from './room';
+import { randomInt } from "node:crypto";
+import type { Card as Chit } from "./room";
 
 export default class Deck {
   createDeck(titles: string[]): Chit[] {
@@ -28,6 +28,8 @@ export default class Deck {
   }
 
   verifyWin(hand: Chit[]): boolean {
-    return hand.length === 4 && hand.every((chit) => chit.title === hand[0].title);
+    return (
+      hand.length === 4 && hand.every((chit) => chit.title === hand[0].title)
+    );
   }
 }

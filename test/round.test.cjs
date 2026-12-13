@@ -1,80 +1,100 @@
-const test = require('node:test');
-const assert = require('node:assert/strict');
-const {newRoom, admit, attach, detach, expireSeats, grace, phase, view} = require('../dist/room');
-const {act} = require('../dist/round');
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const {
+  newRoom,
+  admit,
+  attach,
+  detach,
+  expireSeats,
+  grace,
+  phase,
+  view,
+} = require("../dist/room");
+const { act } = require("../dist/round");
 
 function lobby() {
-  const room = newRoom('ABCDE');
-  for (const name of ['A','B','C','D']) {
+  const room = newRoom("ABCDE");
+  for (const name of ["A", "B", "C", "D"]) {
     admit(room, name, name, 0);
     attach(room, name, name, 0);
   }
   return room;
 }
-const submit = (room, name, title = name) => act(room, name, {type:'submit_title', round:0, version:0, title});
-const command = (room, type, cardId) => ({type, cardId, round:room.round, version:room.version});
-
-test('one unique normalized title per connected seat; deal once', () => {
-  const room = lobby();
-  submit(room,'A');
-  assert.throws(() => submit(room,'A','Other'));
-  assert.throws(() => submit(room,'B','  a '));
-  assert.throws(() => submit(room,'B','   '));
-  submit(room,'B'); submit(room,'C');
-  assert.equal(phase(room), 'lobby');
-  submit(room,'D');
-  assert.equal(phase(room), 'playing');
-  assert.throws(() => submit(room,'D'));
-  assert.throws(() => act(room,'A',command(room,'restart')));
+const submit = (room, name, title = name) =>
+  act(room, name, { type: "submit_title", round: 0, version: 0, title });
+const command = (room, type, cardId) => ({
+  type,
+  cardId,
+  round: room.round,
+  version: room.version,
 });
 
-test('turns preserve all cards; stale commands and foreign cards cannot change state', () => {
+test("one unique normalized title per connected seat; deal once", () => {
   const room = lobby();
-  for (const name of 'ABCD') submit(room,name);
-  const ids = () => room.players.flatMap(player => player.hand.map(card => card.id)).sort();
+  submit(room, "A");
+  assert.throws(() => submit(room, "A", "Other"));
+  assert.throws(() => submit(room, "B", "  a "));
+  assert.throws(() => submit(room, "B", "   "));
+  submit(room, "B");
+  submit(room, "C");
+  assert.equal(phase(room), "lobby");
+  submit(room, "D");
+  assert.equal(phase(room), "playing");
+  assert.throws(() => submit(room, "D"));
+  assert.throws(() => act(room, "A", command(room, "restart")));
+});
+
+test("turns preserve all cards; stale commands and foreign cards cannot change state", () => {
+  const room = lobby();
+  for (const name of "ABCD") submit(room, name);
+  const ids = () =>
+    room.players.flatMap((player) => player.hand.map((card) => card.id)).sort();
   const original = ids();
-  assert.throws(() => act(room,'A',command(room,'play_card',room.players[1].hand[0].id)));
+  assert.throws(() =>
+    act(room, "A", command(room, "play_card", room.players[1].hand[0].id)),
+  );
   for (let step = 0; step < 100; step++) {
     const seat = room.players[step % 4];
-    const play = command(room,'play_card',seat.hand[0].id);
-    act(room,seat.connection,play);
-    assert.throws(() => act(room,seat.connection,play));
-    assert.deepEqual(ids(),original);
+    const play = command(room, "play_card", seat.hand[0].id);
+    act(room, seat.connection, play);
+    assert.throws(() => act(room, seat.connection, play));
+    assert.deepEqual(ids(), original);
   }
 });
 
-test('disconnect pauses play, reconnect fences old socket, replacement inherits only the seat', () => {
+test("disconnect pauses play, reconnect fences old socket, replacement inherits only the seat", () => {
   const room = lobby();
-  for (const name of 'ABCD') submit(room,name);
+  for (const name of "ABCD") submit(room, name);
   const hand = room.players[0].hand;
-  attach(room,'A','new',1);
-  detach(room,'A',2);
-  assert.equal(phase(room),'playing');
-  detach(room,'new',3);
-  assert.equal(phase(room),'paused');
-  assert.throws(() => admit(room,'E','E',4));
-  for (const name of 'BCD') attach(room,name,name,30_000);
+  attach(room, "A", "new", 1);
+  detach(room, "A", 2);
+  assert.equal(phase(room), "playing");
+  detach(room, "new", 3);
+  assert.equal(phase(room), "paused");
+  assert.throws(() => admit(room, "E", "E", 4));
+  for (const name of "BCD") attach(room, name, name, 30_000);
   expireSeats(room, grace + 4);
-  admit(room,'E','E',grace + 4);
-  assert.throws(() => attach(room,'A','old',grace + 5));
-  const seat = attach(room,'E','E',grace + 5);
-  assert.equal(phase(room),'playing');
-  assert.deepEqual(view(room,seat).hand,hand);
-  assert.ok(view(room,seat).players.every(player => !('hand' in player)));
-  detach(room,'E',grace + 6,true);
-  assert.equal(seat.secret,'');
+  admit(room, "E", "E", grace + 4);
+  assert.throws(() => attach(room, "A", "old", grace + 5));
+  const seat = attach(room, "E", "E", grace + 5);
+  assert.equal(phase(room), "playing");
+  assert.deepEqual(view(room, seat).hand, hand);
+  assert.ok(view(room, seat).players.every((player) => !("hand" in player)));
+  detach(room, "E", grace + 6, true);
+  assert.equal(seat.secret, "");
 });
 
-test('one winner per round; only the host can redeal', () => {
+test("one winner per round; only the host can redeal", () => {
   const room = lobby();
-  for (const name of 'ABCD') submit(room,name);
-  const cards = room.players.flatMap(player => player.hand);
-  for (const player of room.players) player.hand = cards.filter(card => card.title === player.title);
-  act(room,'B',command(room,'claim_win'));
-  assert.throws(() => act(room,'A',command(room,'claim_win')));
-  assert.equal(room.winner,'B');
-  assert.throws(() => act(room,'D',command(room,'restart')));
-  act(room,'A',command(room,'restart'));
-  assert.equal(room.round,2);
-  assert.equal(room.winner,null);
+  for (const name of "ABCD") submit(room, name);
+  const cards = room.players.flatMap((player) => player.hand);
+  for (const player of room.players)
+    player.hand = cards.filter((card) => card.title === player.title);
+  act(room, "B", command(room, "claim_win"));
+  assert.throws(() => act(room, "A", command(room, "claim_win")));
+  assert.equal(room.winner, "B");
+  assert.throws(() => act(room, "D", command(room, "restart")));
+  act(room, "A", command(room, "restart"));
+  assert.equal(room.round, 2);
+  assert.equal(room.winner, null);
 });

@@ -14,24 +14,18 @@
   "license": "ISC",
   "dependencies": {
     "@types/cors": "^2.8.17",
-    "body-parser": "^1.20.3",
     "cors": "^2.8.5",
     "express": "^4.21.1",
     "redis": "^4.7.0",
     "tsc-alias": "^1.8.10",
     "tsconfig-paths": "^4.2.0",
-    "uuid": "^10.0.0",
-    "winston": "^3.17.0",
     "ws": "^8.18.0"
   },
   "devDependencies": {
-    "@types/body-parser": "^1.19.5",
     "@types/express": "^5.0.0",
     "@types/node": "^22.7.6",
-    "@types/uuid": "^10.0.0",
     "@types/ws": "^8.5.12",
     "prettier": "^3.3.3",
-    "remove": "^0.1.5",
     "ts-node-dev": "^2.0.0",
     "tsconfig-paths": "^4.2.0",
     "typescript": "^5.6.3"

@@ -108,6 +108,7 @@ export class Gateway {
             act(state, peer.id, frame),
           );
           this.publish(room);
+          send(socket, { type: "ack" });
         }
       } catch (error) {
         if (!(error instanceof GameError))
@@ -148,6 +149,7 @@ export class Gateway {
         responsive.add(peer.id);
         peer.alive = false;
         peer.socket.ping();
+        send(peer.socket, { type: "heartbeat" });
       }
       void this.store
         .update(id, (room, now) => {

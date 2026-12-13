@@ -52,7 +52,7 @@ test(
       socket.on("message", (raw) => {
         const event = JSON.parse(raw);
         if (event.type === "snapshot") client.state = event.data;
-        else client.error = event.message;
+        else if (event.type === "error") client.error = event.message;
       });
       await once(socket, "open");
       client.send({ type: "resume", ...session });

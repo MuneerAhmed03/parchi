@@ -46,7 +46,7 @@ export default class GameLogic {
         throw new GameError("Not your turn");
       }
 
-      if (cardIndex >= gameState.hands[playerIndex].length) {
+      if (!Number.isInteger(cardIndex) || cardIndex < 0 || cardIndex >= gameState.hands[playerIndex].length) {
         throw new GameError("Invalid card index");
       }
 
@@ -75,6 +75,9 @@ export default class GameLogic {
     );
     const hand = gameState.hands[playerIndex];
 
+    if (gameState.gameStatus !== "inProgress" || gameState.winner || !hand) {
+      throw new GameError("Cannot claim this round");
+    }
     if (this.verifyWin(hand)) {
       gameState.gameStatus = "finished";
       gameState.winner = playerId;
@@ -110,6 +113,6 @@ export default class GameLogic {
   }
 
   verifyWin(hand: Chit[]): boolean {
-    return hand.every((chit) => chit.title === hand[0].title);
+    return hand.length === 4 && hand.every((chit) => chit.title === hand[0].title);
   }
 }

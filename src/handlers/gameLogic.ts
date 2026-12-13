@@ -7,8 +7,9 @@ interface Chit {
   id: string;
 }
 
-export default class GameLogic {
-  constructor(private redisManager: RedisManager) {}
+import Deck from '../deck';
+export default class GameLogic extends Deck {
+  constructor(private redisManager: RedisManager) { super(); }
 
   async startGame(roomId: string): Promise<void> {
     const players = await this.redisManager.getRoomPlayers(roomId);
@@ -87,32 +88,4 @@ export default class GameLogic {
     return false;
   }
 
-  createDeck(titles: string[]): Chit[] {
-    let deck: Chit[] = [];
-    titles.forEach((title) => {
-      for (let i = 0; i < 4; i++) {
-        deck.push({ title, id: `${title}-${i}` });
-      }
-    });
-    return deck;
-  }
-
-  shuffleDeck(deck: Chit[]) {
-    for (let i = deck.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [deck[i], deck[j]] = [deck[j], deck[i]];
-    }
-  }
-
-  dealHands(deck: Chit[], players: number) {
-    const hands: Chit[][] = [];
-    for (let i = 0; i < players; i++) {
-      hands.push(deck.splice(0, 4));
-    }
-    return hands;
-  }
-
-  verifyWin(hand: Chit[]): boolean {
-    return hand.length === 4 && hand.every((chit) => chit.title === hand[0].title);
-  }
 }

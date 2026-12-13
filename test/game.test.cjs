@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const GameLogic = require('../dist/handlers/gameLogic').default;
+const GameLogic = require('../dist/deck').default;
 
 test('a win requires exactly four matching cards', () => {
   const game = new GameLogic();

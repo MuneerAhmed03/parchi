@@ -18,14 +18,20 @@ test(
     const store = new RoomStore(process.env.TEST_REDIS_URL);
     await store.client.connect();
     context.after(() => store.client.quit());
-    const { roomId, token } = await store.create("host");
+    const requestId = issueToken();
+    const entries = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        store.reserve("host", undefined, requestId),
+      ),
+    );
+    const { roomId, token } = entries[0].session;
+    for (const entry of entries)
+      assert.deepEqual(entry.session, { roomId, token });
     const key = `parchi:v2:${roomId}`;
     context.after(() => store.client.isOpen && store.client.del(key));
     const joins = await Promise.allSettled(
       Array.from({ length: 100 }, (_, index) =>
-        store.update(roomId, (room, now) =>
-          admit(room, String(index), issueToken(), now),
-        ),
+        store.reserve(String(index), roomId),
       ),
     );
     assert.equal(

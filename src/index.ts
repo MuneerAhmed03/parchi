@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { Gateway } from "./gateway";
 import { RoomStore } from "./store";
 import { code, fields } from "./protocol";
-import { admit, issueToken, text } from "./room";
+import { text } from "./room";
 import { GameError } from "./utils/GameError";
 
 export function service(redisUrl: string, origin: string) {
@@ -32,15 +32,13 @@ export function service(redisUrl: string, origin: string) {
       const create = request.path === "/create-room";
       fields(request.body, create ? ["playerName"] : ["roomId", "playerName"]);
       const name = text(request.body.playerName, "Name");
-      if (create) return void response.json(await store.create(name));
-      const roomId = code(request.body.roomId);
-      const token = issueToken();
-      gateway.publish(
-        await store.update(roomId, (room, now) =>
-          admit(room, name, token, now),
-        ),
+      const { room, session } = await store.reserve(
+        name,
+        create ? undefined : code(request.body.roomId),
+        request.get("Idempotency-Key"),
       );
-      response.json({ roomId, token });
+      if (room) gateway.publish(room);
+      response.json(session);
     } catch (error) {
       next(error);
     }

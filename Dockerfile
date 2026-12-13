@@ -1,6 +1,6 @@
-FROM node:20-alpine AS builder
+FROM node:22.22.0-alpine AS builder
 
-RUN corepack enable && corepack prepare pnpm@latest --activate
+RUN npm install --global pnpm@9.15.9
 
 
 WORKDIR /app
@@ -13,9 +13,9 @@ COPY src ./src
 
 RUN pnpm build
 
-FROM node:20-alpine AS production
+FROM node:22.22.0-alpine AS production
 
-RUN corepack enable && corepack prepare pnpm@latest --activate
+RUN npm install --global pnpm@9.15.9
 
 WORKDIR /app
 
@@ -30,4 +30,5 @@ ENV PORT=8082
 
 EXPOSE 8082
 
-CMD ["pnpm", "start"]
+USER node
+CMD ["node", "dist/index.js"]

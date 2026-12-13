@@ -1,57 +1,38 @@
 services:
-  app_1:
-    build: .
-    image: parchi:latest
-    ports:
-      - "8080:8080"
-    depends_on:
-      - redis
-    environment:
-      - REDIS_URL=redis://redis:6379
-      - INSTANCE_ID=instance_1
-      - PORT=8080
-    networks:
-      - parchi-network
-
-  app_2:
-    build: .
-    image: parchi:latest
-    ports:
-      - "8081:8081"
-    depends_on:
-      - redis
-    environment:
-      - REDIS_URL=redis://redis:6379
-      - INSTANCE_ID=instance_2
-      - PORT=8081
-    networks:
-      - parchi-network
-
   redis:
-    image: redis:alpine
+    image: redis:7.4-alpine
+    command: redis-server --appendonly yes --maxmemory-policy noeviction
+    restart: unless-stopped
     volumes:
       - redis-data:/data
-    networks:
-      - parchi-network
-
-  nginx:
-    build:
-      context: ./nginx
-    container_name: nginx
-    ports:
-      - "80:80"
-    volumes:
-      - ./nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      REDIS_URL: redis://redis:6379
+      APP_ORIGIN: ${APP_ORIGIN:-http://localhost:3000}
     depends_on:
-      - app_1
-      - app_2
-      - redis
-    networks:
-      - parchi-network
-
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8082/health/ready').then(response=>process.exit(response.ok?0:1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+  nginx:
+    image: nginx:1.28-alpine
+    restart: unless-stopped
+    ports:
+      - "${API_PORT:-8082}:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      app:
+        condition: service_healthy
 volumes:
   redis-data:
-
-networks:
-  parchi-network:
-    driver: bridge

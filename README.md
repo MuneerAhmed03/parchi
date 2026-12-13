@@ -1,0 +1,28 @@
+# Parchi game server
+
+Use this branch with `parchi-app` on `integration/robustness`. The v2 protocol and Redis keys are incompatible with the previous client. Drain existing games before rollout; the new server does not migrate live games or delete old keys. Use a fresh local Redis for review.
+
+## Local integration
+
+Use Node 22.22.0 or newer and pnpm 9.15.9. From this repository:
+
+```sh
+docker run --rm -d --name parchi-review -p 127.0.0.1:16379:6379 redis:7.4-alpine
+npx -y pnpm@9.15.9 install --frozen-lockfile
+TEST_REDIS_URL=redis://127.0.0.1:16379 npm test
+REDIS_URL=redis://127.0.0.1:16379 APP_ORIGIN=http://localhost:3000 npm start
+```
+
+`npm test` builds the server. Without `TEST_REDIS_URL` the two Redis integration suites skip. Use a dedicated test database. Start the frontend in a separate terminal as described in its README. Stop Node with Ctrl+C, then `docker stop parchi-review` to discard the temporary Redis instance.
+
+## Runtime contract
+
+- One application instance owns the local socket registry. Do not run multiple replicas without distributed fanout or ownership. Redis stores one atomic room snapshot per `parchi:v2:<code>` with a 30-minute TTL renewed on activity. Entry receipts expire after 60 seconds. Use standalone Redis, not Redis Cluster.
+- HTTP `POST /create-room` accepts `{playerName}`; `POST /join-room` also needs `roomId`. Send JSON and the configured browser Origin. Requests may include a secret random 64-character lowercase hex `Idempotency-Key`; reuse only for retries of that entry. Both return `{roomId, token}`. Never log request keys or tokens.
+- Open `/ws` and send `{type:'resume', roomId, token}` within 10 seconds. The newest authenticated connection owns the seat. Snapshots include only the recipient’s hand. Send `submit_title` with `title`, `play_card` with `cardId`, `claim_win`, or `restart` with the snapshot’s `round` and `version`. `room_exit` releases the seat. Failed commands return `error`; successful actions return `ack` after the snapshot.
+- Four connected players with distinct normalized titles start a round. The first seat controls rematches. A win requires exactly four matching cards. A dropped connection pauses active play and reserves the seat for 60 seconds after disconnect detection. After an abrupt server failure, allow up to 35 seconds for orphaned connection leases to lapse first. Vacant game seats retain their hand and turn. A room with no remaining reservations cannot be resumed.
+- `GET /health/live` checks HTTP availability. `/health/ready` checks Redis client readiness and draining. Production requires `REDIS_URL` and an exact `APP_ORIGIN` without a trailing slash. `PORT` defaults to 8082.
+
+## Deployment
+
+`docker compose up --build` runs Redis with AOF, the app and an HTTP/WebSocket proxy on `API_PORT` (8082 by default). Only the proxy publishes a port. Terminate TLS upstream for HTTPS/WSS and configure the frontend API origin at build time. Route `/ws`, `/create-room` and `/join-room` to this service for same-origin hosting. Retain the Redis volume during restarts.

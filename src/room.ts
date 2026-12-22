@@ -21,6 +21,8 @@ export type Seat = {
   deadline: number;
   title: string | null;
   hand: Card[];
+  wins: number;
+  rematch: boolean;
 };
 export type Room = {
   id: string;
@@ -29,6 +31,8 @@ export type Room = {
   players: Seat[];
   turn: number;
   winner: string | null;
+  result?: { seat: number; title: string };
+  lastPass?: { version: number; from: number; to: number };
 };
 
 export function text(value: unknown, label: string) {
@@ -55,6 +59,7 @@ export function phase(room: Room) {
 export function expireSeats(room: Room, now: number) {
   for (const player of room.players) {
     if (player.connection && player.deadline <= now) {
+      player.rematch = false;
       player.connection = null;
       player.deadline += grace;
       room.version++;
@@ -81,6 +86,8 @@ export function admit(room: Room, name: string, token: string, now: number) {
     deadline: now + grace,
     title: previous?.title ?? null,
     hand: previous?.hand ?? [],
+    wins: 0,
+    rematch: false,
   };
   if (previous) room.players[vacant] = seat;
   else room.players.push(seat);
@@ -112,6 +119,7 @@ export function detach(
   const seat = room.players.find((player) => player.connection === connection);
   if (!seat) return;
   seat.connection = null;
+  seat.rematch = false;
   seat.deadline = leave ? now : now + grace;
   room.version++;
   expireSeats(room, now);
@@ -125,6 +133,8 @@ export function view(room: Room, seat: Seat) {
     phase: phase(room),
     currentPlayerIndex: room.turn,
     winner: room.winner,
+    result: room.result,
+    lastPass: room.lastPass,
     playerIndex: room.players.indexOf(seat),
     hand: seat.hand,
     players: room.players.map((player) => ({
@@ -132,6 +142,8 @@ export function view(room: Room, seat: Seat) {
       name: player.name,
       isConnected: !!player.connection,
       vacant: !player.secret,
+      wins: player.wins ?? 0,
+      rematch: !!player.rematch,
       title: room.round ? null : player.title,
     })),
   };

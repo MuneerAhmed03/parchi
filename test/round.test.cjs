@@ -41,7 +41,7 @@ test("one unique normalized title per connected seat; deal once", () => {
   submit(room, "D");
   assert.equal(phase(room), "playing");
   assert.throws(() => submit(room, "D"));
-  assert.throws(() => act(room, "A", command(room, "restart")));
+  assert.throws(() => act(room, "A", { ...command(room, "rematch"), ready: true }));
 });
 
 test("turns preserve all cards; stale commands and foreign cards cannot change state", () => {
@@ -57,6 +57,9 @@ test("turns preserve all cards; stale commands and foreign cards cannot change s
     const seat = room.players[step % 4];
     const play = command(room, "play_card", seat.hand[0].id);
     act(room, seat.connection, play);
+    assert.deepEqual(view(room, room.players[2]).lastPass, {
+      version: room.version, from: step % 4, to: (step + 1) % 4,
+    });
     assert.throws(() => act(room, seat.connection, play));
     assert.deepEqual(ids(), original);
   }
@@ -84,7 +87,7 @@ test("disconnect pauses play, reconnect fences old socket, replacement inherits 
   assert.equal(seat.secret, "");
 });
 
-test("one winner per round; only the host can redeal", () => {
+test("score once, reveal only after winning and redeal after four independent votes", () => {
   const room = lobby();
   for (const name of "ABCD") submit(room, name);
   const cards = room.players.flatMap((player) => player.hand);
@@ -93,8 +96,22 @@ test("one winner per round; only the host can redeal", () => {
   act(room, "B", command(room, "claim_win"));
   assert.throws(() => act(room, "A", command(room, "claim_win")));
   assert.equal(room.winner, "B");
-  assert.throws(() => act(room, "D", command(room, "restart")));
-  act(room, "A", command(room, "restart"));
+  assert.deepEqual(view(room, room.players[0]).result, { seat: 1, title: "B" });
+  assert.equal(room.players[1].wins, 1);
+  const vote = { ...command(room, "rematch"), ready: true };
+  for (const name of "AABC") act(room, name, vote);
+  act(room, "C", { ...vote, ready: false });
+  detach(room, "A", 1);
+  attach(room, "A", "A", 2);
+  act(room, "D", vote);
+  assert.equal(room.round, 1);
+  assert.deepEqual(room.players.map(player => player.rematch), [false,true,false,true]);
+  act(room, "A", vote);
+  act(room, "C", vote);
+  assert.throws(() => act(room, "A", vote));
+  assert.equal(room.players[1].wins, 1);
+  assert.ok(room.players.every(player => !player.rematch));
+  assert.equal(view(room, room.players[0]).result, undefined);
   assert.equal(room.round, 2);
   assert.equal(room.winner, null);
 });

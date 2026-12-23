@@ -73,8 +73,13 @@ function parseCommand(value: Record<string, unknown>): Command {
       throw new GameError("Invalid card");
     return { type, round, version, cardId: value.cardId };
   }
+  if (type === "rematch") {
+    fields(value, [...keys, "ready"]);
+    if (typeof value.ready !== "boolean") throw new GameError("Invalid vote");
+    return { type, round, version, ready: value.ready };
+  }
   fields(value, keys);
-  if (type === "claim_win" || type === "restart")
+  if (type === "claim_win")
     return { type, round, version };
   throw new GameError("Unknown command");
 }

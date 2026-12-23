@@ -12,10 +12,13 @@ services:
       retries: 10
   app:
     build: .
+    deploy:
+      replicas: 2
     restart: unless-stopped
     environment:
       REDIS_URL: redis://redis:6379
       APP_ORIGIN: ${APP_ORIGIN:-http://localhost:3000}
+      LOG_ROOM_EVENTS: ${LOG_ROOM_EVENTS:-0}
     depends_on:
       redis:
         condition: service_healthy

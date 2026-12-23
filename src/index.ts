@@ -1,8 +1,9 @@
 import express from "express";
 import cors from "cors";
 import { createServer } from "node:http";
+import { hostname } from "node:os";
 import { Gateway } from "./gateway";
-import { RoomStore } from "./store";
+import { RoomStore, roomUpdates } from "./store";
 import { code, fields } from "./protocol";
 import { text } from "./room";
 import { GameError } from "./utils/GameError";
@@ -10,16 +11,32 @@ import { GameError } from "./utils/GameError";
 export function service(redisUrl: string, origin: string) {
   if (new URL(origin).origin !== origin || !/^https?:/.test(origin))
     throw new Error("Invalid APP_ORIGIN");
+  const instance = process.env.INSTANCE_ID || hostname();
+  const log = (event: string, details: object = {}) =>
+    console.log(JSON.stringify({ instance, event, ...details }));
   const store = new RoomStore(redisUrl);
-  const gateway = new Gateway(store);
+  const subscriber = store.client.duplicate();
+  subscriber.on("error", () => log("room_subscriber_error"));
+  subscriber.on("ready", () => log("room_subscriber_ready"));
+  const gateway = new Gateway(store, process.env.LOG_ROOM_EVENTS === "1" ? log : () => {});
   const app = express();
   const server = createServer(app);
   let draining = false;
-  const ready = () => !draining && store.client.isReady;
+  let started = false;
+  const ready = () => started && !draining && store.client.isReady;
+  async function start() {
+    await Promise.all([store.client.connect(), subscriber.connect()]);
+    await subscriber.subscribe(roomUpdates, (roomId) => {
+      if (draining || !/^[A-Z0-9]{5}$/.test(roomId)) return;
+      void gateway.refresh(roomId).catch(() => log("room_refresh_failed", { roomId }));
+    });
+    started = true;
+  }
   app.get("/health/live", (_, response) => {
     response.sendStatus(200);
   });
   app.get("/health/ready", (_, response) => {
+    response.setHeader("X-Parchi-Instance", instance);
     response.sendStatus(ready() ? 200 : 503);
   });
   app.use(cors({ origin, methods: ["POST"] }));
@@ -65,8 +82,12 @@ export function service(redisUrl: string, origin: string) {
   };
   app.use(errors);
   server.on("upgrade", (request, socket, head) => {
-    if (!ready() || request.url !== "/ws" || request.headers.origin !== origin)
+    if (request.url !== "/ws" || request.headers.origin !== origin)
       return socket.destroy();
+    if (!ready()) {
+      socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+      return;
+    }
     gateway.sockets.handleUpgrade(request, socket, head, (client) =>
       gateway.accept(client),
     );
@@ -78,9 +99,10 @@ export function service(redisUrl: string, origin: string) {
     );
     await gateway.shutdown();
     await stopped;
+    if (subscriber.isOpen) await subscriber.disconnect();
     if (store.client.isOpen) await store.client.quit();
   }
-  return { server, store, close };
+  return { server, store, subscriber, start, close };
 }
 
 if (require.main === module) {
@@ -102,11 +124,15 @@ if (require.main === module) {
   };
   process.once("SIGTERM", shutdown);
   process.once("SIGINT", shutdown);
-  void app.store.client
-    .connect()
+  void app
+    .start()
     .then(() =>
       app.server.listen(Number(PORT), () =>
-        console.log(`Listening on ${PORT}`),
+        console.log(JSON.stringify({
+          instance: process.env.INSTANCE_ID || hostname(),
+          event: "listening",
+          port: Number(PORT),
+        })),
       ),
     )
     .catch(() => {

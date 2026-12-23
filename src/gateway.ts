@@ -23,7 +23,21 @@ export class Gateway {
   readonly sockets = new WebSocketServer({ noServer: true, maxPayload: 2048 });
   private peers = new Map<string, Set<Peer>>();
   private timer = setInterval(() => this.heartbeat(), 10_000);
-  constructor(private store: RoomStore) {}
+  constructor(
+    private store: RoomStore,
+    private log: (event: string, details: object) => void,
+  ) {}
+
+  async refresh(roomId: string) {
+    if (!this.peers.has(roomId)) return;
+    const room = await this.store.read(roomId);
+    if (room) {
+      this.publish(room);
+    } else {
+      for (const peer of this.peers.get(roomId) ?? [])
+        peer.socket.close(4001, "Room expired or not found");
+    }
+  }
 
   publish(room: Room) {
     for (const peer of this.peers.get(room.id) ?? []) {
@@ -35,6 +49,7 @@ export class Gateway {
       }
       send(peer.socket, { type: "snapshot", data: view(room, seat) });
       peer.version = room.version;
+      this.log("snapshot_sent", { roomId: room.id, version: room.version });
     }
   }
 
@@ -64,6 +79,7 @@ export class Gateway {
       clearTimeout(timeout);
       if (!this.peers.get(peer.roomId)?.has(peer)) return;
       this.remove(peer);
+      this.log("socket_closed", { roomId: peer.roomId });
       void this.disconnect(peer);
     });
     socket.on("message", async (raw, binary) => {
@@ -94,6 +110,8 @@ export class Gateway {
           group.add(peer);
           this.peers.set(room.id, group);
           this.publish(room);
+          this.log("seat_resumed", { roomId: room.id, version: room.version });
+          await this.refresh(room.id);
         } else if (!peer.roomId) throw new GameError("Session required");
         else if (frame.type === "room_exit") {
           const room = await this.store.update(peer.roomId, (state, time) =>

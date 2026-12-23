@@ -11,17 +11,20 @@ import {
 } from "./room";
 
 const ttl = 1800;
+export const roomUpdates = "parchi:v2:room-updates";
 const key = (id: string) => `parchi:v2:${id}`;
 const reserve = `
   if redis.call('EXISTS', KEYS[2]) == 1 then return 0 end
   if (redis.call('GET', KEYS[1]) or '') ~= ARGV[1] then return 0 end
   redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
   redis.call('SET', KEYS[2], ARGV[4], 'EX', 60)
+  redis.call('PUBLISH', ARGV[5], ARGV[6])
   return 1`;
 const compareAndSet = `
   if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
   if ARGV[2] == '' then redis.call('DEL', KEYS[1])
   else redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3]) end
+  if ARGV[5] ~= '' then redis.call('PUBLISH', ARGV[4], ARGV[5]) end
   return 1`;
 
 export class RoomStore {
@@ -29,6 +32,11 @@ export class RoomStore {
   constructor(url: string) {
     this.client = createClient({ url, disableOfflineQueue: true });
     this.client.on("error", () => console.error("Redis unavailable"));
+  }
+
+  async read(id: string): Promise<Room | null> {
+    const raw = await this.client.get(key(id));
+    return raw ? JSON.parse(raw) : null;
   }
 
   async reserve(name: string, requested?: string, requestId = issueToken()) {
@@ -60,6 +68,8 @@ export class RoomStore {
           JSON.stringify(room),
           String(ttl),
           JSON.stringify({ roomId: id, salt }),
+          roomUpdates,
+          id,
         ],
       });
       if (committed) return { room, session: { roomId: id, token } };
@@ -72,6 +82,7 @@ export class RoomStore {
       const original = await this.client.get(key(id));
       if (!original) throw new GameError("Room expired or not found");
       const room: Room = JSON.parse(original);
+      const previousVersion = room.version;
       const now = Date.now();
       expireSeats(room, now);
       if (!room.players.some((player) => player.secret))
@@ -83,7 +94,10 @@ export class RoomStore {
       if (
         await this.client.eval(compareAndSet, {
           keys: [key(id)],
-          arguments: [original, next, String(ttl)],
+          arguments: [
+            original, next, String(ttl), roomUpdates,
+            !next || room.version !== previousVersion ? id : "",
+          ],
         })
       )
         return room;

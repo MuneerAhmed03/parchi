@@ -26,4 +26,4 @@ REDIS_URL=redis://127.0.0.1:16379 APP_ORIGIN=http://localhost:3000 npm start
 
 ## Deployment
 
-`docker compose up --build` runs Redis with AOF, the app and an HTTP/WebSocket proxy on `API_PORT` (8082 by default). Only the proxy publishes a port. Terminate TLS upstream for HTTPS/WSS and configure the frontend API origin at build time. Route `/ws`, `/create-room` and `/join-room` to this service for same-origin hosting. Retain the Redis volume during restarts.
+Copy `.env.example` to `.env` and set `APP_ORIGIN` to the exact frontend origin. `docker compose up --build` runs Redis with AOF, the app and an HTTP/WebSocket proxy. Only the proxy publishes a port, bound by default to `127.0.0.1:8082`; set `API_BIND_ADDRESS` and `API_PORT` in `.env` to change the host binding. Existing deployments that require direct remote access must set `API_BIND_ADDRESS=0.0.0.0` explicitly and protect the port. For HTTPS/WSS, terminate TLS in a reverse proxy and configure the frontend API origin at build time. Route `/ws`, `/create-room` and `/join-room` to this service for same-origin hosting. Retain the Redis volume during restarts.

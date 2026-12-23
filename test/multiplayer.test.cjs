@@ -21,7 +21,7 @@ test(
     let app, base;
     async function start() {
       app = service(process.env.TEST_REDIS_URL, origin);
-      await app.store.client.connect();
+      await app.start();
       app.server.listen(0, "127.0.0.1");
       await once(app.server, "listening");
       base = `http://127.0.0.1:${app.server.address().port}`;

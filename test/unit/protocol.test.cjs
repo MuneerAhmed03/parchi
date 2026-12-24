@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { parseFrame } = require("../dist/protocol");
+const { parseFrame } = require("../../dist/transport/websocket/protocol");
 
 test("commands have exact shapes, stable card IDs and no client-selected actor", () => {
   const play = { type: "play_card", cardId: "apple-1", version: 2, round: 1 };

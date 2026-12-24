@@ -4,10 +4,10 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "dev": "ts-node-dev --respawn --transpile-only --require tsconfig-paths/register src/index.ts",
-    "build": "tsc && tsc-alias",
+    "dev": "ts-node-dev --respawn --transpile-only src/index.ts",
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc",
     "start": "node dist/index.js",
-    "test": "npm run build && node --test test/*.test.cjs"
+    "test": "npm run build && node --test test/unit/*.test.cjs test/integration/*.test.cjs"
   },
   "keywords": [],
   "author": "",
@@ -17,8 +17,6 @@
     "cors": "^2.8.5",
     "express": "^4.21.1",
     "redis": "^4.7.0",
-    "tsc-alias": "^1.8.10",
-    "tsconfig-paths": "^4.2.0",
     "ws": "^8.18.0"
   },
   "devDependencies": {
@@ -27,7 +25,6 @@
     "@types/ws": "^8.5.12",
     "prettier": "^3.3.3",
     "ts-node-dev": "^2.0.0",
-    "tsconfig-paths": "^4.2.0",
     "typescript": "^5.6.3"
   }
 }

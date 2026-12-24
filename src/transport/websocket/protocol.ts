@@ -1,6 +1,6 @@
-import { GameError } from "./utils/GameError";
-import { Command } from "./round";
-import { text } from "./room";
+import { GameError } from "../../domain/errors";
+import { Command } from "../../domain/round";
+import { text } from "../../domain/room";
 
 export function fields(
   input: unknown,
@@ -13,13 +13,13 @@ export function fields(
     Object.keys(input).length !== keys.length ||
     !keys.every((key) => Object.hasOwn(input, key))
   ) {
-    throw new GameError("Invalid request");
+    throw new GameError("INVALID_REQUEST", "Invalid request");
   }
 }
 
 export function code(value: unknown) {
   if (typeof value !== "string" || !/^[A-Z0-9]{5}$/.test(value))
-    throw new GameError("Invalid room ID");
+    throw new GameError("INVALID_ROOM_ID", "Invalid room ID");
   return value;
 }
 
@@ -28,12 +28,12 @@ export function parseFrame(raw: string) {
   try {
     value = JSON.parse(raw);
   } catch {
-    throw new GameError("Invalid JSON");
+    throw new GameError("INVALID_JSON", "Invalid JSON");
   }
   if (value?.type === "resume") {
     fields(value, ["type", "roomId", "token"]);
     if (typeof value.token !== "string" || !/^[a-f0-9]{64}$/.test(value.token))
-      throw new GameError("Invalid session");
+      throw new GameError("INVALID_SESSION", "Invalid session");
     return {
       type: "resume" as const,
       roomId: code(value.roomId),
@@ -58,7 +58,7 @@ function parseCommand(value: Record<string, unknown>): Command {
     round < 0 ||
     version < 0
   )
-    throw new GameError("Invalid game version");
+    throw new GameError("INVALID_VERSION", "Invalid game version");
   if (type === "submit_title") {
     fields(value, [...keys, "title"]);
     return { type, round, version, title: text(value.title, "Title") };
@@ -70,16 +70,16 @@ function parseCommand(value: Record<string, unknown>): Command {
       !value.cardId ||
       value.cardId.length > 40
     )
-      throw new GameError("Invalid card");
+      throw new GameError("INVALID_CARD", "Invalid card");
     return { type, round, version, cardId: value.cardId };
   }
   if (type === "rematch") {
     fields(value, [...keys, "ready"]);
-    if (typeof value.ready !== "boolean") throw new GameError("Invalid vote");
+    if (typeof value.ready !== "boolean")
+      throw new GameError("INVALID_VOTE", "Invalid vote");
     return { type, round, version, ready: value.ready };
   }
   fields(value, keys);
-  if (type === "claim_win")
-    return { type, round, version };
-  throw new GameError("Unknown command");
+  if (type === "claim_win") return { type, round, version };
+  throw new GameError("UNKNOWN_COMMAND", "Unknown command");
 }

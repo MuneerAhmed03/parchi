@@ -4,13 +4,12 @@ import type { Card as Chit } from "./room";
 
 export default class Deck {
   createDeck(titles: string[]): Chit[] {
-    const deck: Chit[] = [];
-    titles.forEach((title) => {
-      for (let i = 0; i < config.game.cardsPerTitle; i++) {
-        deck.push({ title, id: `${title}-${i}` });
-      }
-    });
-    return deck;
+    return titles.flatMap((title) =>
+      Array.from({ length: config.game.cardsPerTitle }, (_, index) => ({
+        title,
+        id: `${title}-${index}`,
+      })),
+    );
   }
 
   shuffleDeck(deck: Chit[]) {
@@ -21,11 +20,9 @@ export default class Deck {
   }
 
   dealHands(deck: Chit[], players: number) {
-    const hands: Chit[][] = [];
-    for (let i = 0; i < players; i++) {
-      hands.push(deck.splice(0, config.game.cardsPerHand));
-    }
-    return hands;
+    return Array.from({ length: players }, () =>
+      deck.splice(0, config.game.cardsPerHand),
+    );
   }
 
   verifyWin(hand: Chit[]): boolean {

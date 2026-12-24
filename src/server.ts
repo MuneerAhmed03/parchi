@@ -10,6 +10,19 @@ import { Connections } from "./transport/websocket/connections";
 import { Gateway } from "./transport/websocket/gateway";
 import { Heartbeat } from "./transport/websocket/heartbeat";
 
+export function healthStatus(signals: {
+  draining: boolean;
+  acceptingWork: boolean;
+  synchronized: boolean;
+}): HealthReport["status"] {
+  const rules = [
+    { matches: signals.draining, status: "draining" },
+    { matches: !signals.acceptingWork, status: "unavailable" },
+    { matches: !signals.synchronized, status: "degraded" },
+  ] as const;
+  return rules.find(({ matches }) => matches)?.status ?? "ready";
+}
+
 export function service(settings: RuntimeConfig, logger?: Logger) {
   validateOrigin(settings.origin);
   const log =
@@ -32,13 +45,11 @@ export function service(settings: RuntimeConfig, logger?: Logger) {
   let closing: Promise<void> | undefined;
   const ready = () => started && !draining && store.isReady;
   const health = (): HealthReport => ({
-    status: draining
-      ? "draining"
-      : !ready()
-        ? "unavailable"
-        : subscriber.isReady
-          ? "ready"
-          : "degraded",
+    status: healthStatus({
+      draining,
+      acceptingWork: ready(),
+      synchronized: subscriber.isReady,
+    }),
     instance: settings.instanceId,
     redis: store.isReady ? "connected" : "disconnected",
     subscriber: subscriber.isReady ? "connected" : "disconnected",

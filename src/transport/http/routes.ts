@@ -14,11 +14,12 @@ export type HealthReport = {
   subscriber: "connected" | "disconnected";
 };
 
-export function errorStatus(code: ErrorCode) {
-  if (code === "ROOM_NOT_FOUND") return 404;
-  if (code === "ROOM_FULL") return 409;
-  return 400;
-}
+const errorStatuses: Partial<Record<ErrorCode, number>> = {
+  ROOM_NOT_FOUND: 404,
+  ROOM_FULL: 409,
+};
+
+export const errorStatus = (code: ErrorCode) => errorStatuses[code] ?? 400;
 
 type Dependencies = {
   rooms: RoomService;

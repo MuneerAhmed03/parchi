@@ -53,16 +53,17 @@ export class RoomService {
     // Materialize before the retried callback, so an iterator is never consumed twice.
     const ids = [...connectionIds];
     return this.store.update(roomId, (room, now) => {
-      for (const id of ids) detach(room, id, now);
+      ids.forEach((id) => detach(room, id, now));
     });
   }
 
   renewLeases(roomId: string, responsive: ReadonlySet<string>) {
     return this.store.update(roomId, (room, now) => {
-      for (const seat of room.players) {
-        if (seat.connection && responsive.has(seat.connection))
+      room.players
+        .filter((seat) => seat.connection && responsive.has(seat.connection))
+        .forEach((seat) => {
           seat.deadline = now + config.connection.leaseMs;
-      }
+        });
     });
   }
 }

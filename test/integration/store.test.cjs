@@ -116,3 +116,61 @@ test(
     );
   },
 );
+
+test(
+  "seat expiry during an otherwise unchanged update still publishes its new version",
+  integration,
+  async (context) => {
+    const world = lab(context);
+    const instance = await world.backend();
+    const alice = await world.enter(instance, "Alice");
+    await world.enter(instance, "Bob", alice.roomId);
+    await instance.store.update(alice.roomId, (room, now) =>
+      attach(room, alice.token, "alice", now),
+    );
+    const before = await instance.store.update(alice.roomId, (room, now) => {
+      room.players[0].deadline = now - 1;
+    });
+    const admin = await world.redis();
+    const observer = admin.duplicate();
+    observer.on("error", () => {});
+    await observer.connect();
+    context.after(() => observer.disconnect());
+    const notifications = [];
+    await observer.subscribe(roomUpdates, (id) => {
+      if (id === alice.roomId) notifications.push(id);
+    });
+    const room = await instance.store.update(alice.roomId, () => {});
+    const { until } = require("../helpers/player.cjs");
+    await until(() => notifications.length === 1);
+    assert.equal(room.version, before.version + 1);
+    assert.equal(room.players[0].connection, null);
+    assert.ok(
+      room.players[0].secret,
+      "The disconnected seat keeps its reconnect reservation",
+    );
+  },
+);
+
+test(
+  "missing rooms and invalid request IDs reject without creating a replacement room",
+  integration,
+  async (context) => {
+    const world = lab(context);
+    const instance = await world.backend();
+    const session = await world.enter(instance, "Alice");
+    const admin = await world.redis();
+    await admin.del(roomKey(session.roomId));
+    await assert.rejects(instance.store.reserve("Bob", session.roomId), {
+      code: "ROOM_NOT_FOUND",
+    });
+    await assert.rejects(
+      instance.store.update(session.roomId, () => {}),
+      { code: "ROOM_NOT_FOUND" },
+    );
+    await assert.rejects(instance.store.reserve("Bob", undefined, "invalid"), {
+      code: "INVALID_REQUEST_ID",
+    });
+    assert.equal(await instance.store.read(session.roomId), null);
+  },
+);

@@ -50,6 +50,10 @@ export function newRoom(id: string): Room {
   return { id, version: 0, round: 0, players: [], turn: 0, winner: null };
 }
 
+export function hasReservations(room: Room) {
+  return room.players.some((player) => !!player.secret);
+}
+
 export function phase(room: Room) {
   if (!room.round) return "lobby";
   if (room.winner) return "finished";

@@ -80,6 +80,7 @@ function parseCommand(value: Record<string, unknown>): Command {
     return { type, round, version, ready: value.ready };
   }
   fields(value, keys);
+  if (type === "start_round") return { type, round, version };
   if (type === "claim_win") return { type, round, version };
   throw new GameError("UNKNOWN_COMMAND", "Unknown command");
 }

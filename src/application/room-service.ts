@@ -1,5 +1,14 @@
 import { config } from "../config";
-import { Room, attach, detach, text } from "../domain/room";
+import {
+  Room,
+  RoomMode,
+  ComputerTask,
+  isHuman,
+  attach,
+  detach,
+  text,
+} from "../domain/room";
+import { runComputer } from "../domain/computer";
 import { Command, act, startIfReady } from "../domain/round";
 
 export type Reservation = {
@@ -14,6 +23,7 @@ export interface RoomRepository {
     name: string,
     roomId?: string,
     requestId?: string,
+    mode?: RoomMode,
   ): Promise<Reservation>;
   /** The callback can run again after contention. It must have no external effects. */
   update(id: string, mutate: (room: Room, now: number) => void): Promise<Room>;
@@ -26,8 +36,13 @@ export class RoomService {
     return this.store.read(roomId);
   }
 
-  join(name: string, roomId?: string, requestId?: string) {
-    return this.store.reserve(text(name, "Name"), roomId, requestId);
+  join(
+    name: string,
+    roomId?: string,
+    requestId?: string,
+    mode: RoomMode = "friends",
+  ) {
+    return this.store.reserve(text(name, "Name"), roomId, requestId, mode);
   }
 
   resume(roomId: string, token: string, connectionId: string) {
@@ -40,6 +55,12 @@ export class RoomService {
   execute(roomId: string, connectionId: string, command: Command) {
     return this.store.update(roomId, (room) =>
       act(room, connectionId, command),
+    );
+  }
+
+  executeComputer(roomId: string, task: ComputerTask) {
+    return this.store.update(roomId, (room, now) =>
+      runComputer(room, task, now),
     );
   }
 
@@ -60,6 +81,7 @@ export class RoomService {
   renewLeases(roomId: string, responsive: ReadonlySet<string>) {
     return this.store.update(roomId, (room, now) => {
       room.players
+        .filter(isHuman)
         .filter((seat) => seat.connection && responsive.has(seat.connection))
         .forEach((seat) => {
           seat.deadline = now + config.connection.leaseMs;

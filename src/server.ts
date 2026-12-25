@@ -1,5 +1,6 @@
 import express from "express";
 import { createServer } from "node:http";
+import { ComputerScheduler } from "./application/computer-scheduler";
 import { RoomService } from "./application/room-service";
 import { RuntimeConfig, validateOrigin } from "./config";
 import { Logger, createLogger } from "./logger";
@@ -29,6 +30,7 @@ export function service(settings: RuntimeConfig, logger?: Logger) {
     logger ?? createLogger(settings.instanceId, settings.logRoomEvents);
   const store = new RoomStore(settings.redisUrl, log);
   const rooms = new RoomService(store);
+  const computers = new ComputerScheduler(store, rooms, log);
   const connections = new Connections(log);
   const gateway = new Gateway(rooms, connections, log);
   const heartbeat = new Heartbeat(rooms, connections, log);
@@ -90,6 +92,7 @@ export function service(settings: RuntimeConfig, logger?: Logger) {
     }
     started = true;
     heartbeat.start();
+    computers.start();
   }
 
   async function shutdown() {
@@ -97,6 +100,7 @@ export function service(settings: RuntimeConfig, logger?: Logger) {
     const stopped = new Promise<void>((resolve) =>
       server.close(() => resolve()),
     );
+    await computers.stop();
     await heartbeat.stop();
     await gateway.shutdown();
     await stopped;

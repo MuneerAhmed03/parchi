@@ -5,7 +5,7 @@ const { createClient } = require("redis");
 const { service } = require("../../dist/server");
 const { loadConfig } = require("../../dist/config");
 const { digest, issueToken } = require("../../dist/domain/room");
-const { roomKey } = require("../../dist/redis/scripts");
+const { roomKey, computerDue } = require("../../dist/redis/scripts");
 
 const origin = "http://localhost:3000";
 const integration = { skip: !process.env.TEST_REDIS_URL, timeout: 15_000 };
@@ -26,7 +26,14 @@ function lab(context) {
   context.after(async () => {
     for (const socket of sockets) socket.terminate();
     await Promise.all([...applications].map((app) => app.close()));
-    if (keys.size) await (await redis()).del([...keys]);
+    if (keys.size) {
+      const client = await redis();
+      const rooms = [...keys]
+        .filter((key) => /^parchi:v2:[A-Z0-9]{5}$/.test(key))
+        .map((key) => key.slice(10));
+      if (rooms.length) await client.zRem(computerDue, rooms);
+      await client.del([...keys]);
+    }
     if (admin?.isOpen) await admin.quit();
   });
 
@@ -48,9 +55,9 @@ function lab(context) {
     return { ...app, base, logs, instanceId: settings.instanceId };
   }
 
-  async function enter(instance, playerName, roomId) {
+  async function enter(instance, playerName, roomId, mode) {
     const requestId = issueToken();
-    const receipt = `parchi:entry:${digest(JSON.stringify([requestId, playerName, roomId]))}`;
+    const receipt = `parchi:entry:${digest(JSON.stringify(mode === "solo" ? [requestId, playerName, roomId, mode] : [requestId, playerName, roomId]))}`;
     keys.add(receipt);
     const result = await fetch(
       `${instance.base}/${roomId ? "join" : "create"}-room`,
@@ -61,7 +68,7 @@ function lab(context) {
           "Content-Type": "application/json",
           "Idempotency-Key": requestId,
         },
-        body: JSON.stringify({ playerName, roomId }),
+        body: JSON.stringify({ playerName, roomId, mode }),
       },
     );
     assert.equal(result.status, 200, await result.clone().text());

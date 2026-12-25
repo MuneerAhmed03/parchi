@@ -10,19 +10,27 @@ import {
   issueToken,
   newRoom,
   Room,
+  RoomMode,
+  fillComputers,
   roomCode,
 } from "../domain/room";
 import { Logger, errorDetails } from "../logger";
-import { COMMIT_ROOM, RESERVE_SEAT, roomKey, roomUpdates } from "./scripts";
+import {
+  COMMIT_ROOM,
+  RESERVE_SEAT,
+  REMOVE_EXPIRED_SCHEDULE,
+  computerDue,
+  roomKey,
+  roomUpdates,
+} from "./scripts";
+import { planComputers, nextComputerAt } from "../domain/computer";
 
-function activeRoom(original: string | null, now: number) {
+function readRoomState(original: string | null, now: number) {
   if (!original)
     throw new GameError("ROOM_NOT_FOUND", "Room expired or not found");
   const room: Room = JSON.parse(original);
   const version = room.version;
   expireSeats(room, now);
-  if (!hasReservations(room))
-    throw new GameError("ROOM_NOT_FOUND", "Room expired or not found");
   return { original, room, version };
 }
 
@@ -56,12 +64,21 @@ export class RoomStore implements RoomRepository {
     return raw ? JSON.parse(raw) : null;
   }
 
-  async reserve(name: string, requested?: string, requestId = issueToken()) {
+  async reserve(
+    name: string,
+    requested?: string,
+    requestId = issueToken(),
+    mode: RoomMode = "friends",
+  ) {
     if (!/^[a-f0-9]{64}$/.test(requestId))
       throw new GameError("INVALID_REQUEST_ID", "Invalid request ID");
-    const receipt = `parchi:entry:${digest(JSON.stringify([requestId, name, requested]))}`;
+    const identity =
+      mode === "friends"
+        ? [requestId, name, requested]
+        : [requestId, name, requested, mode];
+    const receipt = `parchi:entry:${digest(JSON.stringify(identity))}`;
     return this.retry(() =>
-      this.reserveSeat(name, requested, requestId, receipt),
+      this.reserveSeat(name, requested, requestId, receipt, mode),
     );
   }
 
@@ -74,21 +91,16 @@ export class RoomStore implements RoomRepository {
     return this.retry(async () => {
       const raw = await this.client.get(roomKey(id));
       const now = Date.now();
-      const { original, room, version } = activeRoom(raw, now);
+      const { original, room, version } = readRoomState(raw, now);
+      if (!hasReservations(room)) {
+        if (!(await this.commit(id, original, room, version))) return undefined;
+        throw new GameError("ROOM_NOT_FOUND", "Room expired or not found");
+      }
       mutate(room, now);
-      const next = hasReservations(room) ? JSON.stringify(room) : "";
-      const visibleChange = !next || room.version !== version;
-      const committed = await this.client.eval(COMMIT_ROOM, {
-        keys: [roomKey(id)],
-        arguments: [
-          original,
-          next,
-          String(config.room.ttlSeconds),
-          roomUpdates,
-          visibleChange ? id : "",
-        ],
-      });
-      return committed ? room : undefined;
+      planComputers(room, now);
+      return (await this.commit(id, original, room, version))
+        ? room
+        : undefined;
     });
   }
 
@@ -97,6 +109,7 @@ export class RoomStore implements RoomRepository {
     requested: string | undefined,
     requestId: string,
     receipt: string,
+    mode: RoomMode,
   ): Promise<Reservation | undefined> {
     const id = requested ?? roomCode();
     const [original, prior] = await this.client.mGet([roomKey(id), receipt]);
@@ -104,12 +117,18 @@ export class RoomStore implements RoomRepository {
     if (!requested && original) return undefined;
 
     const now = Date.now();
-    const room = requested ? activeRoom(original, now).room : newRoom(id);
+    const room = requested
+      ? readRoomState(original, now).room
+      : newRoom(id, mode);
+    if (requested && !hasReservations(room))
+      throw new GameError("ROOM_NOT_FOUND", "Room expired or not found");
     const salt = issueToken();
     const token = digest(requestId + salt);
     admit(room, name, token, now);
+    if (room.mode === "solo") fillComputers(room);
+    planComputers(room, now);
     const committed = await this.client.eval(RESERVE_SEAT, {
-      keys: [roomKey(id), receipt],
+      keys: [roomKey(id), receipt, computerDue],
       arguments: [
         original ?? "",
         JSON.stringify(room),
@@ -118,9 +137,45 @@ export class RoomStore implements RoomRepository {
         String(config.room.receiptTtlSeconds),
         roomUpdates,
         id,
+        nextComputerAt(room),
       ],
     });
     return committed ? { room, session: { roomId: id, token } } : undefined;
+  }
+
+  dueRooms(now: number) {
+    return this.client.zRangeByScore(computerDue, 0, now, {
+      LIMIT: { offset: 0, count: config.computer.batchSize },
+    });
+  }
+
+  removeExpiredSchedule(id: string) {
+    return this.client.eval(REMOVE_EXPIRED_SCHEDULE, {
+      keys: [roomKey(id), computerDue],
+      arguments: [id],
+    });
+  }
+
+  private commit(
+    id: string,
+    original: string,
+    room: Room,
+    previousVersion: number,
+  ) {
+    const next = hasReservations(room) ? JSON.stringify(room) : "";
+    const visibleChange = !next || room.version !== previousVersion;
+    return this.client.eval(COMMIT_ROOM, {
+      keys: [roomKey(id), computerDue],
+      arguments: [
+        original,
+        next,
+        String(config.room.ttlSeconds),
+        roomUpdates,
+        visibleChange ? id : "",
+        id,
+        nextComputerAt(room),
+      ],
+    });
   }
 
   // Only contention retries. Validation and Redis errors propagate immediately.

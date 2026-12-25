@@ -10,11 +10,13 @@ src/
 ├── domain/
 │   ├── room.ts
 │   ├── round.ts
+│   ├── computer.ts
 │   ├── deck.ts
 │   ├── snapshot.ts
 │   └── errors.ts
 ├── application/
-│   └── room-service.ts
+│   ├── room-service.ts
+│   └── computer-scheduler.ts
 ├── transport/
 │   ├── http/
 │   │   └── routes.ts
@@ -39,10 +41,12 @@ src/
 | `config.ts` | Centralize game constants, timeouts, limits and validated deployment settings |
 | `domain/room.ts` | Represent rooms and seats, manage admission and connection ownership, and expire reservations |
 | `domain/round.ts` | Validate and apply titles, passes, winning claims and rematch votes |
+| `domain/computer.ts` | Choose actions using only the computer’s hand; plan and revalidate durable tasks |
 | `domain/deck.ts` | Create and shuffle slips, deal hands and verify a winning hand |
 | `domain/snapshot.ts` | Build the private snapshot for one player |
 | `domain/errors.ts` | Define stable error codes independently of display messages |
 | `application/room-service.ts` | Execute room operations through a small persistence interface |
+| `application/computer-scheduler.ts` | Poll due work, invoke trusted room actions and await in-flight polling during shutdown |
 | `transport/http/routes.ts` | Validate entry requests, map errors to HTTP responses and expose health probes |
 | `transport/websocket/gateway.ts` | Authenticate socket messages, dispatch actions and acknowledge completion |
 | `transport/websocket/connections.ts` | Track local connections, fence replaced sessions and deliver increasing private snapshots |
@@ -90,7 +94,7 @@ Notifications and the local response can arrive in either order. Each connection
 
 Lua compares the entire original serialized room before committing. The successful commit publishes in that same Redis operation. An unsuccessful comparison publishes nothing and causes a fresh read and validation. Competing winning claims at the same version produce one winner and one score increment. The losing claim is rejected after revalidation.
 
-Admission also commits its retry receipt atomically. The Redis keys, receipt format, channel name and room JSON remain compatible with the existing v2 implementation. Lease renewals update persistence without publishing unless seat expiry changes visible state.
+Admission also commits its retry receipt atomically. Human receipt identities and the notification channel are unchanged. Computer seats and tasks extend room JSON, and a new sorted set indexes due rooms. Upgrade every writer before enabling computer games; old writers do not maintain this index. Lease renewals update persistence without publishing unless seat expiry changes visible state.
 
 Pub/Sub is transient. The ten-second heartbeat renews local connection leases and broadcasts the current committed room, which also recovers missed notifications. Redis restores subscriptions when its notification connection reconnects. A resume performs a follow-up read to close the registration gap. That read runs independently of the command gate so the first action can follow the initial snapshot immediately.
 
@@ -106,10 +110,14 @@ Each instance still reads its own notifications when it has local players in the
 
 The detailed health endpoint returns 200 for `ready` and 503 for `degraded`, `unavailable` or `draining`. Subscriber failure is `degraded` when the command connection is still ready. The readiness probe continues to pass in that condition, keeping command processing and heartbeat recovery available. Operators should monitor detailed health to detect delayed cross-replica delivery.
 
-Shutdown stops the heartbeat, drains sockets and in-flight work, detaches locally owned seats, closes the subscriber and closes the command connection. Existing process signal handlers bound shutdown to ten seconds. Reconnecting clients can resume on either replica. Abrupt process failure continues to rely on lease expiry and session resumption. Immediately after a replica stops, Docker DNS and upstream failure detection can briefly produce an unsuccessful handshake. The frontend retries connections with backoff and reuses the same session credentials.
+Shutdown stops and awaits the computer scheduler, stops the heartbeat, drains sockets and in-flight work, detaches locally owned seats, closes the subscriber and closes the command connection. Existing process signal handlers bound shutdown to ten seconds. Reconnecting clients can resume on either replica. Abrupt process failure continues to rely on lease expiry and session resumption. Immediately after a replica stops, Docker DNS and upstream failure detection can briefly produce an unsuccessful handshake. The frontend retries connections with backoff and reuses the same session credentials.
 
 ## Verification
 
 Run `TEST_REDIS_URL=redis://127.0.0.1:16379/14 npm test` against a dedicated Redis database. Tests are grouped into `test/unit` and `test/integration`, with shared backend, room and player fixtures in `test/helpers`. Unit tests work without Redis.
 
 Integration scenarios cover atomic admission, retry behaviour, lease-only writes, split-replica passing, concurrent winning claims, subscriber reconnection, missed-notification recovery, degradation reporting, and cross-replica session resumption. The missed-notification test uses the production heartbeat interval so it checks the actual recovery path.
+
+## Computer scheduling
+
+After a successful domain mutation, the store plans computer actions from each computer’s own hand and turn. A task stores its identity, round, hand/turn signature and due time in the room. Unchanged decisions retain their deadlines. Lua commits the room, the earliest due timestamp in `parchi:v2:computer-due` and notification atomically. Both replicas poll the shared index. The application revalidates each task through `RoomStore.update`, so competing workers retry against the winning state and cannot apply the same pass or score twice. No process owns a room or durable timer. A surviving replica picks up due work. Pausing, finishing or removing the last human cancels work; missing room keys have stale schedule entries reclaimed.

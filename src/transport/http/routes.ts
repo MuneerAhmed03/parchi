@@ -3,7 +3,7 @@ import cors from "cors";
 import { RoomService } from "../../application/room-service";
 import { config } from "../../config";
 import { ErrorCode, GameError } from "../../domain/errors";
-import { Room, text } from "../../domain/room";
+import { Room, text, roomMode } from "../../domain/room";
 import { Logger, errorDetails } from "../../logger";
 import { code, fields } from "../websocket/protocol";
 
@@ -52,12 +52,16 @@ export function registerRoutes(app: Express, dependencies: Dependencies) {
     if (!ready()) return void response.sendStatus(503);
     try {
       const create = request.path === "/create-room";
-      fields(request.body, create ? ["playerName"] : ["roomId", "playerName"]);
+      const keys = create ? ["playerName"] : ["roomId", "playerName"];
+      const modeProvided =
+        create && request.body && Object.hasOwn(request.body, "mode");
+      fields(request.body, modeProvided ? [...keys, "mode"] : keys);
       const name = text(request.body.playerName, "Name");
       const { room, session } = await rooms.join(
         name,
         create ? undefined : code(request.body.roomId),
         request.get("Idempotency-Key"),
+        roomMode(create ? request.body.mode : undefined),
       );
       if (room) onRoomChanged(room);
       response.json(session);

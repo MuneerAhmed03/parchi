@@ -5,7 +5,7 @@ import { RoomService } from "../../application/room-service";
 import { GameError } from "../../domain/errors";
 import { Logger, errorDetails } from "../../logger";
 import { Connections, Peer, send } from "./connections";
-import { parseFrame } from "./protocol";
+import { Frame, parseFrame } from "./protocol";
 
 export class Gateway {
   readonly sockets = new WebSocketServer({
@@ -84,65 +84,72 @@ export class Gateway {
   }
 
   private async handle(peer: Peer, raw: string, authenticated: () => void) {
-    const { socket } = peer;
     try {
       const frame = parseFrame(raw);
       if (frame.type === "resume") {
-        if (peer.roomId)
-          throw new GameError("ALREADY_CONNECTED", "Already connected");
-        const room = await this.rooms.resume(
-          frame.roomId,
-          frame.token,
-          peer.id,
-        );
-        authenticated();
-        peer.roomId = room.id;
-        if (this.stopping || socket.readyState !== WebSocket.OPEN)
-          return void (await this.disconnect(peer));
-        this.connections.add(peer);
-        this.connections.broadcast(room);
-        this.log("seat_resumed", { roomId: room.id, version: room.version });
-        // A notification can arrive while resume is committing, before registration.
-        // Reconciliation is a read. It must not keep the first player action busy
-        // after the authenticated snapshot has already reached the client.
-        this.track(
-          this.refresh(room.id).catch((error) =>
-            this.log("room_refresh_failed", {
-              roomId: room.id,
-              ...errorDetails(error),
-            }),
-          ),
-        );
-      } else if (!peer.roomId) {
+        await this.resume(peer, frame, authenticated);
+        return;
+      }
+      if (!peer.roomId)
         throw new GameError("SESSION_REQUIRED", "Session required");
-      } else if (frame.type === "room_exit") {
-        const room = await this.rooms.leave(peer.roomId, peer.id);
-        this.connections.remove(peer);
-        peer.roomId = "";
-        this.connections.broadcast(room);
-        socket.close(1000, "Left room");
-      } else {
-        const room = await this.rooms.execute(peer.roomId, peer.id, frame);
-        this.connections.broadcast(room);
-        send(socket, { type: "ack" });
+      if (frame.type === "room_exit") {
+        await this.leave(peer);
+        return;
       }
+      const room = await this.rooms.execute(peer.roomId, peer.id, frame);
+      this.connections.broadcast(room);
+      send(peer.socket, { type: "ack" });
     } catch (error) {
-      if (!(error instanceof GameError)) {
-        this.log("socket_action_failed", {
-          roomId: peer.roomId,
-          ...errorDetails(error),
-        });
-        socket.close(1011, "Service unavailable");
-      } else if (
-        !peer.roomId ||
-        error.code === "SESSION_EXPIRED" ||
-        error.code === "ROOM_NOT_FOUND"
-      ) {
-        socket.close(4001, error.message);
-      } else {
-        send(socket, { type: "error", message: error.message });
-      }
+      this.handleError(peer, error);
     }
+  }
+
+  private async resume(
+    peer: Peer,
+    frame: Extract<Frame, { type: "resume" }>,
+    authenticated: () => void,
+  ) {
+    if (peer.roomId)
+      throw new GameError("ALREADY_CONNECTED", "Already connected");
+    const room = await this.rooms.resume(frame.roomId, frame.token, peer.id);
+    authenticated();
+    peer.roomId = room.id;
+    if (this.stopping || peer.socket.readyState !== WebSocket.OPEN)
+      return this.disconnect(peer);
+    this.connections.add(peer);
+    this.connections.broadcast(room);
+    this.log("seat_resumed", { roomId: room.id, version: room.version });
+    // Reconcile notifications missed before registration without blocking the first action.
+    this.track(
+      this.refresh(room.id).catch((error) =>
+        this.log("room_refresh_failed", {
+          roomId: room.id,
+          ...errorDetails(error),
+        }),
+      ),
+    );
+  }
+
+  private async leave(peer: Peer) {
+    const room = await this.rooms.leave(peer.roomId, peer.id);
+    this.connections.remove(peer);
+    peer.roomId = "";
+    this.connections.broadcast(room);
+    peer.socket.close(1000, "Left room");
+  }
+
+  private handleError({ socket, roomId }: Peer, error: unknown) {
+    if (!(error instanceof GameError)) {
+      this.log("socket_action_failed", { roomId, ...errorDetails(error) });
+      return socket.close(1011, "Service unavailable");
+    }
+    if (
+      !roomId ||
+      error.code === "SESSION_EXPIRED" ||
+      error.code === "ROOM_NOT_FOUND"
+    )
+      return socket.close(4001, error.message);
+    send(socket, { type: "error", message: error.message });
   }
 
   private track(task: Promise<void>) {

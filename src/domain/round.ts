@@ -1,5 +1,19 @@
 import Deck from "./deck";
-import { Room, phase, text } from "./room";
+import {
+  Room,
+  Seat,
+  isComputer,
+  isReserved,
+  betweenRounds,
+  humans,
+  humansReady,
+  humanTitles,
+  normalizedTitle,
+  fillComputers,
+  hostSeat,
+  phase,
+  text,
+} from "./room";
 import { config } from "../config";
 import { GameError } from "./errors";
 
@@ -8,10 +22,14 @@ export type Action =
   | { type: "submit_title"; title: string }
   | { type: "play_card"; cardId: string }
   | { type: "claim_win" }
+  | { type: "start_round" }
   | { type: "rematch"; ready: boolean };
 export type Command = Action & { round: number; version: number };
-
 function deal(room: Room) {
+  fillComputers(room);
+  room.players.filter(isComputer).forEach((seat) => {
+    seat.target = null;
+  });
   const cards = deck.createDeck(room.players.map((player) => player.title!));
   deck.shuffleDeck(cards);
   const hands = deck.dealHands(cards, config.game.players);
@@ -21,76 +39,115 @@ function deal(room: Room) {
   });
   room.turn = 0;
   room.winner = null;
+  room.computerTasks = [];
   delete room.result;
   delete room.lastPass;
   room.round++;
 }
-
 export function startIfReady(room: Room) {
   if (
-    !room.round &&
+    room.round === 0 &&
     room.players.length === config.game.players &&
-    room.players.every((player) => player.title && player.connection)
-  ) {
+    humansReady(room)
+  )
     deal(room);
+}
+function requirePlaying(room: Room) {
+  if (phase(room) !== "playing")
+    throw new GameError("GAME_NOT_PLAYING", "Game is not in progress");
+}
+function submitTitle(room: Room, seat: Seat, title: string) {
+  if (!betweenRounds(room) || seat.title !== null)
+    throw new GameError("TITLE_SUBMITTED", "Title already submitted");
+  const value = text(title, "Title");
+  if (humanTitles(room).has(normalizedTitle(value)))
+    throw new GameError("TITLE_TAKEN", "Title taken. Choose another");
+  seat.title = value;
+  startIfReady(room);
+}
+function startNow(room: Room, seat: Seat) {
+  if (hostSeat(room) !== seat)
+    throw new GameError("HOST_REQUIRED", "Only the host can start the round");
+  if (room.round > 0)
+    throw new GameError("ROUND_IN_PROGRESS", "Round is already in progress");
+  if (!humansReady(room))
+    throw new GameError(
+      "PLAYERS_NOT_READY",
+      "Wait for everyone to connect and write their slip",
+    );
+  deal(room);
+}
+function vote(room: Room, seat: Seat, ready: boolean) {
+  if (room.winner === null)
+    throw new GameError("ROUND_IN_PROGRESS", "Round is still in progress");
+  if (seat.title === null)
+    throw new GameError("PLAYERS_NOT_READY", "Choose your slip before voting");
+  seat.rematch = ready;
+  if (humansReady(room) && humans(room).every((player) => player.rematch))
+    deal(room);
+}
+function claim(room: Room, seat: Seat, index: number) {
+  requirePlaying(room);
+  if (!deck.verifyWin(seat.hand))
+    throw new GameError("INVALID_HAND", "You need four matching cards");
+  room.winner = seat.name;
+  seat.wins = (seat.wins ?? 0) + 1;
+  room.result = { seat: index, title: seat.hand[0].title };
+}
+function pass(room: Room, seat: Seat, index: number, cardId: string) {
+  requirePlaying(room);
+  if (index !== room.turn)
+    throw new GameError("NOT_YOUR_TURN", "Not your turn");
+  const cardIndex = seat.hand.findIndex((card) => card.id === cardId);
+  if (cardIndex < 0)
+    throw new GameError("CARD_NOT_OWNED", "Select a card from your hand");
+  room.turn = (index + 1) % config.game.players;
+  room.lastPass = { version: room.version + 1, from: index, to: room.turn };
+  room.players[room.turn].hand.push(seat.hand.splice(cardIndex, 1)[0]);
+}
+
+// Title submissions and votes can arrive concurrently within the same round.
+function acceptsVersion(room: Room, command: Command) {
+  const concurrent =
+    command.type === "submit_title" || command.type === "rematch";
+  return (
+    command.round === room.round &&
+    (concurrent
+      ? command.version <= room.version
+      : command.version === room.version)
+  );
+}
+
+function applyCommand(room: Room, seat: Seat, index: number, command: Command) {
+  switch (command.type) {
+    case "submit_title":
+      return submitTitle(room, seat, command.title);
+    case "start_round":
+      return startNow(room, seat);
+    case "rematch":
+      return vote(room, seat, command.ready);
+    case "claim_win":
+      return claim(room, seat, index);
+    case "play_card":
+      return pass(room, seat, index, command.cardId);
+    default:
+      throw new GameError("UNKNOWN_COMMAND", "Unknown command");
   }
+}
+
+// Both authenticated humans and the trusted scheduler use the same game rules.
+export function actForSeat(room: Room, index: number, command: Command) {
+  const seat = room.players[index];
+  if (!seat) throw new GameError("SESSION_EXPIRED", "Session expired");
+  if (!acceptsVersion(room, command))
+    throw new GameError("STALE_VERSION", "Game changed. Please try again");
+  applyCommand(room, seat, index, command);
+  room.version++;
 }
 
 export function act(room: Room, connection: string, command: Command) {
   const index = room.players.findIndex(
-    (player) => player.connection === connection,
+    (seat) => isReserved(seat) && seat.connection === connection,
   );
-  const seat = room.players[index];
-  if (!seat) throw new GameError("SESSION_EXPIRED", "Session expired");
-  if (
-    command.round !== room.round ||
-    command.version > room.version ||
-    (command.type !== "submit_title" &&
-      command.type !== "rematch" &&
-      command.version !== room.version)
-  ) {
-    throw new GameError("STALE_VERSION", "Game changed. Please try again");
-  }
-  if (command.type === "submit_title") {
-    if (room.round || seat.title)
-      throw new GameError("TITLE_SUBMITTED", "Title already submitted");
-    const title = text(command.title, "Title");
-    if (
-      room.players.some(
-        (player) => player.title?.toLowerCase() === title.toLowerCase(),
-      )
-    ) {
-      throw new GameError("TITLE_TAKEN", "Title taken. Choose another");
-    }
-    seat.title = title;
-    startIfReady(room);
-  } else if (command.type === "rematch") {
-    if (!room.winner)
-      throw new GameError("ROUND_IN_PROGRESS", "Round is still in progress");
-    seat.rematch = command.ready;
-    if (room.players.every((player) => player.connection && player.rematch))
-      deal(room);
-  } else {
-    if (phase(room) !== "playing")
-      throw new GameError("GAME_NOT_PLAYING", "Game is not in progress");
-    if (command.type === "claim_win") {
-      if (!deck.verifyWin(seat.hand))
-        throw new GameError("INVALID_HAND", "You need four matching cards");
-      room.winner = seat.name;
-      seat.wins = (seat.wins ?? 0) + 1;
-      room.result = { seat: index, title: seat.hand[0].title };
-    } else if (command.type === "play_card") {
-      if (index !== room.turn)
-        throw new GameError("NOT_YOUR_TURN", "Not your turn");
-      const cardIndex = seat.hand.findIndex(
-        (card) => card.id === command.cardId,
-      );
-      if (cardIndex < 0)
-        throw new GameError("CARD_NOT_OWNED", "Select a card from your hand");
-      room.turn = (index + 1) % config.game.players;
-      room.lastPass = { version: room.version + 1, from: index, to: room.turn };
-      room.players[room.turn].hand.push(seat.hand.splice(cardIndex, 1)[0]);
-    } else throw new GameError("UNKNOWN_COMMAND", "Unknown command");
-  }
-  room.version++;
+  actForSeat(room, index, command);
 }

@@ -1,4 +1,5 @@
 export const roomUpdates = "parchi:v2:room-updates";
+export const computerDue = "parchi:v2:computer-due";
 export const roomKey = (id: string) => `parchi:v2:${id}`;
 
 /**
@@ -11,6 +12,8 @@ export const RESERVE_SEAT = `
   if (redis.call('GET', KEYS[1]) or '') ~= ARGV[1] then return 0 end
   redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
   redis.call('SET', KEYS[2], ARGV[4], 'EX', ARGV[5])
+  if ARGV[8] == '' then redis.call('ZREM', KEYS[3], ARGV[7])
+  else redis.call('ZADD', KEYS[3], ARGV[8], ARGV[7]) end
   redis.call('PUBLISH', ARGV[6], ARGV[7])
   return 1`;
 
@@ -23,5 +26,14 @@ export const COMMIT_ROOM = `
   if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
   if ARGV[2] == '' then redis.call('DEL', KEYS[1])
   else redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3]) end
+  if ARGV[2] == '' or ARGV[7] == '' then redis.call('ZREM', KEYS[2], ARGV[6])
+  else redis.call('ZADD', KEYS[2], ARGV[7], ARGV[6]) end
   if ARGV[5] ~= '' then redis.call('PUBLISH', ARGV[4], ARGV[5]) end
   return 1`;
+
+// A missing room must not leave a permanent due entry after its TTL expires.
+export const REMOVE_EXPIRED_SCHEDULE = `
+  if redis.call('EXISTS', KEYS[1]) == 0 then
+    return redis.call('ZREM', KEYS[2], ARGV[1])
+  end
+  return 0`;

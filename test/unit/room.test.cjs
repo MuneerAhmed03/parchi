@@ -50,3 +50,19 @@ test("disconnect pauses play, reconnect fences old socket, replacement inherits 
   detach(room, "E", grace + 6, true);
   assert.equal(seat.secret, "");
 });
+
+test("a delayed sweep expires both a lease and its reservation exactly once", () => {
+  const room = newRoom("ABCDE", "solo");
+  const seat = admit(room, "Alice", "token", 0);
+  attach(room, "token", "socket", 0);
+  const version = room.version;
+  const now = seat.deadline + grace;
+  expireSeats(room, now);
+  assert.equal(seat.connection, null);
+  assert.equal(seat.secret, "");
+  assert.equal(room.hostSeatId, undefined);
+  assert.equal(room.players.length, 3);
+  assert.equal(room.version, version + 2);
+  expireSeats(room, now);
+  assert.equal(room.version, version + 2);
+});

@@ -1,9 +1,22 @@
-import { Room, Seat, phase } from "./room";
+import {
+  Room,
+  Seat,
+  phase,
+  isHuman,
+  isVacant,
+  hostSeat,
+  canStartNow,
+} from "./room";
 
 // The only projection sent to players. Never serialize a Room onto the wire.
 export function view(room: Room, seat: Seat) {
+  const hostSeatId = hostSeat(room)?.id;
   return {
     roomId: room.id,
+    needsTitle: seat.title === null,
+    mode: room.mode ?? "friends",
+    hostSeatId,
+    canStart: hostSeatId === seat.id && canStartNow(room),
     version: room.version,
     round: room.round,
     phase: phase(room),
@@ -16,8 +29,9 @@ export function view(room: Room, seat: Seat) {
     players: room.players.map((player) => ({
       id: player.id,
       name: player.name,
-      isConnected: !!player.connection,
-      vacant: !player.secret,
+      kind: player.kind ?? "human",
+      isConnected: isHuman(player) && player.connection !== null,
+      vacant: isVacant(player),
       wins: player.wins ?? 0,
       rematch: !!player.rematch,
       title: room.round ? null : player.title,

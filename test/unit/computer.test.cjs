@@ -214,3 +214,19 @@ test("a friend takes a vacant human seat before replacing a computer", () => {
   assert.equal(friend.title, "Title 1");
   assert.deepEqual(room.players.slice(2), computers);
 });
+
+test("solo lobby previews survive reconnect and only a matching computer title changes on deal", () => {
+  const room = table(1, true);
+  const titles = () =>
+    view(room, room.players[0]).players.map((seat) => seat.title);
+  assert.deepEqual(titles(), [null, "Chai", "Dosa", "Mango"]);
+  room.players[1].title = null;
+  attach(room, "token0", "connection0", 1);
+  assert.deepEqual(titles(), [null, "Chai", "Dosa", "Mango"]);
+  command(room, "submit_title", { title: "ＣＨＡＩ" });
+  assert.deepEqual(
+    room.players.map((seat) => seat.title),
+    ["CHAI", "Kite", "Dosa", "Mango"],
+  );
+  assert.deepEqual(titles(), [null, null, null, null]);
+});

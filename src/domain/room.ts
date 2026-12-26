@@ -171,6 +171,27 @@ export function renewLeases(
     });
 }
 
+const computerTitles = [
+  "Chai",
+  "Dosa",
+  "Mango",
+  "Kite",
+  "Monsoon",
+  "Jalebi",
+  "Lassi",
+  "Pencil",
+];
+export const normalizedTitle = (title: string) =>
+  title.normalize("NFKC").toLowerCase();
+
+export function humanTitles(room: Room) {
+  return new Set(
+    humans(room).flatMap(({ title }) =>
+      title === null ? [] : [normalizedTitle(title)],
+    ),
+  );
+}
+
 const computerNames = ["Cat", "Frog", "Panda", "Bunny"];
 function computerSeat(index: number): ComputerSeat {
   return {
@@ -185,11 +206,30 @@ function computerSeat(index: number): ComputerSeat {
   };
 }
 
+// Reserve existing computer titles first so a human choice only displaces its match.
+function assignComputerTitles(room: Room) {
+  const computers = room.players.filter(isComputer);
+  const used = humanTitles(room);
+  const unassigned = computers.filter(
+    ({ title }) => title === null || used.has(normalizedTitle(title)),
+  );
+  computers.forEach(({ title }) => {
+    if (title !== null) used.add(normalizedTitle(title));
+  });
+  const available = computerTitles.filter(
+    (title) => !used.has(normalizedTitle(title)),
+  );
+  unassigned.forEach((seat, index) => {
+    seat.title = available[index];
+  });
+}
+
 export function fillComputers(room: Room) {
   room.players = Array.from({ length: config.game.players }, (_, index) => {
     const seat = room.players[index];
     return seat === undefined || isVacant(seat) ? computerSeat(index) : seat;
   });
+  assignComputerTitles(room);
 }
 
 function admissionIndex(room: Room) {
@@ -244,6 +284,8 @@ export function attach(
   const seat = humans(room).find((player) => player.secret === secret);
   if (seat === undefined || seat.deadline <= now)
     throw new GameError("SESSION_EXPIRED", "Session expired");
+  // A lobby created before title previews may still have untitled computers.
+  if (room.mode === "solo" && room.round === 0) assignComputerTitles(room);
   seat.connection = connection;
   seat.deadline = now + config.connection.leaseMs;
   room.version++;

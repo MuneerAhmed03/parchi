@@ -7,6 +7,8 @@ import {
   betweenRounds,
   humans,
   humansReady,
+  humanTitles,
+  normalizedTitle,
   fillComputers,
   hostSeat,
   phase,
@@ -16,16 +18,6 @@ import { config } from "../config";
 import { GameError } from "./errors";
 
 const deck = new Deck();
-const computerTitles = [
-  "Chai",
-  "Dosa",
-  "Mango",
-  "Kite",
-  "Monsoon",
-  "Jalebi",
-  "Lassi",
-  "Pencil",
-];
 export type Action =
   | { type: "submit_title"; title: string }
   | { type: "play_card"; cardId: string }
@@ -33,22 +25,9 @@ export type Action =
   | { type: "start_round" }
   | { type: "rematch"; ready: boolean };
 export type Command = Action & { round: number; version: number };
-const normalized = (title: string) => title.normalize("NFKC").toLowerCase();
-
-function humanTitles(room: Room) {
-  return new Set(
-    humans(room).flatMap(({ title }) =>
-      title === null ? [] : [normalized(title)],
-    ),
-  );
-}
-
 function deal(room: Room) {
   fillComputers(room);
-  const used = humanTitles(room);
-  const titles = computerTitles.filter((title) => !used.has(normalized(title)));
-  room.players.filter(isComputer).forEach((seat, index) => {
-    seat.title = titles[index];
+  room.players.filter(isComputer).forEach((seat) => {
     seat.target = null;
   });
   const cards = deck.createDeck(room.players.map((player) => player.title!));
@@ -81,7 +60,7 @@ function submitTitle(room: Room, seat: Seat, title: string) {
   if (!betweenRounds(room) || seat.title !== null)
     throw new GameError("TITLE_SUBMITTED", "Title already submitted");
   const value = text(title, "Title");
-  if (humanTitles(room).has(normalized(value)))
+  if (humanTitles(room).has(normalizedTitle(value)))
     throw new GameError("TITLE_TAKEN", "Title taken. Choose another");
   seat.title = value;
   startIfReady(room);

@@ -1,6 +1,17 @@
 import { config } from "../config";
-import { Card, ComputerTask, Room, digest, isHuman, phase } from "./room";
+import {
+  Card,
+  ComputerSeat,
+  ComputerTask,
+  Room,
+  digest,
+  isComputer,
+  phase,
+} from "./room";
 import { actForSeat } from "./round";
+import Deck from "./deck";
+
+const deck = new Deck();
 
 export type ComputerObservation = {
   hand: readonly Card[];
@@ -16,19 +27,19 @@ export function chooseComputerAction(
   seed: string,
 ) {
   const { hand, isTurn, target } = observation;
+  if (deck.verifyWin(hand))
+    return { action: { type: "claim_win" as const }, target: hand[0].title };
+  if (!isTurn || hand.length === 0) return null;
   const counts = hand.reduce<Record<string, number>>((groups, card) => {
     groups[card.title] = (groups[card.title] ?? 0) + 1;
     return groups;
   }, Object.create(null));
-  if (hand.length === 4 && Object.values(counts).includes(4))
-    return { action: { type: "claim_win" as const }, target: hand[0].title };
-  if (!isTurn || !hand.length) return null;
   const highest = Math.max(...Object.values(counts));
   const candidates = Object.keys(counts)
     .filter((title) => counts[title] === highest)
     .sort();
   const keep =
-    target && candidates.includes(target)
+    target !== null && candidates.includes(target)
       ? target
       : candidates[variation(seed) % candidates.length];
   const discards = hand.filter((card) => card.title !== keep);
@@ -39,6 +50,7 @@ export function chooseComputerAction(
     target: keep,
   };
 }
+
 function signature(room: Room, index: number) {
   const seat = room.players[index];
   return JSON.stringify([
@@ -47,69 +59,80 @@ function signature(room: Room, index: number) {
     seat.hand.map((card) => card.id),
   ]);
 }
-export function planComputers(room: Room, now: number) {
-  const prior = room.computerTasks ?? [];
-  room.computerTasks =
-    phase(room) === "playing"
-      ? room.players.flatMap((seat, index) => {
-          if (isHuman(seat)) return [];
-          const state = signature(room, index);
-          const previous = prior.find(
-            (task) =>
-              task.seatId === seat.id &&
-              task.signature === state &&
-              task.round === room.round,
-          );
-          if (previous) return [previous];
-          const id = digest(
-            `${room.id}:${seat.id}:${room.round}:${room.version}:${state}`,
-          );
-          const choice = chooseComputerAction(
-            {
-              hand: seat.hand,
-              isTurn: room.turn === index,
-              target: seat.target,
-            },
-            id,
-          );
-          if (!choice) return [];
-          seat.target = choice.target;
-          const claim = choice.action.type === "claim_win";
-          const delay = claim
-            ? config.computer.claimMinMs +
-              (variation(id) % config.computer.claimRangeMs)
-            : config.computer.passMinMs +
-              (variation(id) % config.computer.passRangeMs);
-          return [
-            {
-              id,
-              seatId: seat.id,
-              round: room.round,
-              dueAt: now + delay,
-              signature: state,
-              action: choice.action,
-            },
-          ];
-        })
-      : [];
+
+function reactionDelay(action: ComputerTask["action"], id: string) {
+  const { claimMinMs, claimRangeMs, passMinMs, passRangeMs } = config.computer;
+  const jitter = variation(id);
+  return action.type === "claim_win"
+    ? claimMinMs + (jitter % claimRangeMs)
+    : passMinMs + (jitter % passRangeMs);
 }
-export const nextComputerAt = (room: Room) =>
-  room.computerTasks?.length
-    ? String(Math.min(...room.computerTasks.map((task) => task.dueAt)))
-    : "";
+
+function planTurn(
+  room: Room,
+  seat: ComputerSeat,
+  index: number,
+  now: number,
+): ComputerTask | null {
+  const state = signature(room, index);
+  // Lease renewals and unrelated writes must preserve the original deadline.
+  const pending = room.computerTasks?.find(
+    (task) =>
+      task.seatId === seat.id &&
+      task.round === room.round &&
+      task.signature === state,
+  );
+  if (pending !== undefined) return pending;
+
+  const id = digest(
+    `${room.id}:${seat.id}:${room.round}:${room.version}:${state}`,
+  );
+  const choice = chooseComputerAction(
+    { hand: seat.hand, isTurn: room.turn === index, target: seat.target },
+    id,
+  );
+  if (choice === null) return null;
+  seat.target = choice.target;
+  return {
+    id,
+    seatId: seat.id,
+    round: room.round,
+    dueAt: now + reactionDelay(choice.action, id),
+    signature: state,
+    action: choice.action,
+  };
+}
+
+export function planComputers(room: Room, now: number) {
+  const players = phase(room) === "playing" ? room.players : [];
+  room.computerTasks = players
+    .map((seat, index) =>
+      isComputer(seat) ? planTurn(room, seat, index, now) : null,
+    )
+    .filter((task): task is ComputerTask => task !== null);
+}
+
+export function nextComputerTask(room: Room) {
+  return room.computerTasks?.reduce<ComputerTask | undefined>(
+    (first, task) =>
+      first === undefined || task.dueAt < first.dueAt ? task : first,
+    undefined,
+  );
+}
+
 export function runComputer(room: Room, expected: ComputerTask, now: number) {
   const task = room.computerTasks?.find(
     (candidate) => candidate.id === expected.id,
   );
   if (
-    !task ||
+    task === undefined ||
     task.dueAt > now ||
     task.round !== room.round ||
     phase(room) !== "playing"
   )
     return;
   const index = room.players.findIndex(
-    (seat) => seat.id === task.seatId && !isHuman(seat),
+    (seat) => seat.id === task.seatId && isComputer(seat),
   );
   if (index < 0 || signature(room, index) !== task.signature) return;
   actForSeat(room, task.seatId, {

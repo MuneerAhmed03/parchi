@@ -11,7 +11,6 @@ import {
   newRoom,
   Room,
   RoomMode,
-  fillComputers,
   roomCode,
 } from "../domain/room";
 import { Logger, errorDetails } from "../logger";
@@ -23,10 +22,13 @@ import {
   roomKey,
   roomUpdates,
 } from "./scripts";
-import { planComputers, nextComputerAt } from "../domain/computer";
+import { planComputers, nextComputerTask } from "../domain/computer";
+
+const nextComputerAt = (room: Room) =>
+  nextComputerTask(room)?.dueAt.toString() ?? "";
 
 function readRoomState(original: string | null, now: number) {
-  if (!original)
+  if (original === null)
     throw new GameError("ROOM_NOT_FOUND", "Room expired or not found");
   const room: Room = JSON.parse(original);
   const version = room.version;
@@ -61,7 +63,7 @@ export class RoomStore implements RoomRepository {
 
   async read(id: string): Promise<Room | null> {
     const raw = await this.client.get(roomKey(id));
-    return raw ? JSON.parse(raw) : null;
+    return raw === null ? null : JSON.parse(raw);
   }
 
   async reserve(
@@ -92,15 +94,14 @@ export class RoomStore implements RoomRepository {
       const raw = await this.client.get(roomKey(id));
       const now = Date.now();
       const { original, room, version } = readRoomState(raw, now);
-      if (!hasReservations(room)) {
-        if (!(await this.commit(id, original, room, version))) return undefined;
-        throw new GameError("ROOM_NOT_FOUND", "Room expired or not found");
-      }
-      mutate(room, now);
+      const expired = !hasReservations(room);
+      if (!expired) mutate(room, now);
       planComputers(room, now);
-      return (await this.commit(id, original, room, version))
-        ? room
-        : undefined;
+      const committed = await this.commit(id, original, room, version);
+      if (!committed) return undefined;
+      if (expired)
+        throw new GameError("ROOM_NOT_FOUND", "Room expired or not found");
+      return room;
     });
   }
 
@@ -125,7 +126,6 @@ export class RoomStore implements RoomRepository {
     const salt = issueToken();
     const token = digest(requestId + salt);
     admit(room, name, token, now);
-    if (room.mode === "solo") fillComputers(room);
     planComputers(room, now);
     const committed = await this.client.eval(RESERVE_SEAT, {
       keys: [roomKey(id), receipt, computerDue],

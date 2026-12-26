@@ -1,4 +1,5 @@
 import { config } from "../config";
+import { nextComputerTask } from "../domain/computer";
 import { GameError } from "../domain/errors";
 import { Logger, errorDetails } from "../logger";
 import { RoomRepository, RoomService } from "./room-service";
@@ -30,30 +31,26 @@ export class ComputerScheduler {
   }
   private async run() {
     const ids = await this.queue.dueRooms(Date.now());
-    await Promise.all(
-      ids.map(async (id) => {
-        try {
-          const room = await this.queue.read(id);
-          if (!room) {
-            await this.queue.removeExpiredSchedule(id);
-            return;
-          }
-          const task = room.computerTasks
-            ?.filter((candidate) => candidate.dueAt <= Date.now())
-            .sort((a, b) => a.dueAt - b.dueAt)[0];
-          if (task) await this.rooms.executeComputer(id, task);
-        } catch (error) {
-          if (error instanceof GameError && error.code === "ROOM_NOT_FOUND")
-            await this.queue.removeExpiredSchedule(id);
-          else
-            this.log("computer_action_failed", {
-              roomId: id,
-              ...errorDetails(error),
-            });
-        }
-      }),
-    );
+    await Promise.all(ids.map((id) => this.runRoom(id)));
   }
+
+  private async runRoom(id: string) {
+    try {
+      const room = await this.queue.read(id);
+      if (room === null) return this.queue.removeExpiredSchedule(id);
+      const task = nextComputerTask(room);
+      if (task !== undefined && task.dueAt <= Date.now())
+        await this.rooms.executeComputer(id, task);
+    } catch (error) {
+      if (error instanceof GameError && error.code === "ROOM_NOT_FOUND")
+        return this.queue.removeExpiredSchedule(id);
+      this.log("computer_action_failed", {
+        roomId: id,
+        ...errorDetails(error),
+      });
+    }
+  }
+
   async stop() {
     clearInterval(this.timer);
     this.timer = undefined;

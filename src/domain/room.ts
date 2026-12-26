@@ -58,18 +58,33 @@ export type Room = {
 };
 export const isHuman = (seat: Seat): seat is HumanSeat =>
   seat.kind !== "computer";
-export const humans = (room: Room) =>
-  room.players.filter(isHuman).filter((seat) => !!seat.secret);
-export const available = (seat: Seat) =>
-  !isHuman(seat) || !!(seat.secret && seat.connection);
-export const hasReservations = (room: Room) => humans(room).length > 0;
-export const hostSeat = (room: Room) =>
-  humans(room).find((seat) => seat.id === room.hostSeatId) ?? humans(room)[0];
-export const humansReady = (room: Room) =>
-  humans(room).length > 0 &&
-  humans(room).every((seat) => seat.connection && seat.title);
+export const isComputer = (seat: Seat): seat is ComputerSeat =>
+  seat.kind === "computer";
+export const isVacant = (seat: Seat) => isHuman(seat) && seat.secret === "";
+const isReserved = (seat: Seat): seat is HumanSeat =>
+  isHuman(seat) && seat.secret !== "";
+export const humans = (room: Room) => room.players.filter(isReserved);
+export const hasReservations = (room: Room) => room.players.some(isReserved);
+const available = (seat: Seat) =>
+  isComputer(seat) || (isReserved(seat) && seat.connection !== null);
+
+export function hostSeat(room: Room) {
+  const players = humans(room);
+  return players.find(({ id }) => id === room.hostSeatId) ?? players[0];
+}
+export function humansReady(room: Room) {
+  const players = humans(room);
+  return (
+    players.length > 0 &&
+    players.every(
+      ({ connection, title }) => connection !== null && title !== null,
+    )
+  );
+}
 export const canStartNow = (room: Room) =>
-  !room.round && humansReady(room) && humans(room).length < config.game.players;
+  room.round === 0 &&
+  humansReady(room) &&
+  humans(room).length < config.game.players;
 
 export function text(value: unknown, label: string) {
   if (typeof value !== "string" || /[\x00-\x1f\x7f]/.test(value))
@@ -82,8 +97,7 @@ export function text(value: unknown, label: string) {
     );
   return normalized;
 }
-export function roomMode(value: unknown): RoomMode {
-  if (value === undefined) return "friends";
+export function roomMode(value: unknown = "friends"): RoomMode {
   if (value !== "friends" && value !== "solo")
     throw new GameError("INVALID_REQUEST", "Invalid room mode");
   return value;
@@ -92,72 +106,82 @@ export function newRoom(id: string, mode: RoomMode = "friends"): Room {
   return { id, mode, version: 0, round: 0, players: [], turn: 0, winner: null };
 }
 export function phase(room: Room) {
-  if (!room.round) return "lobby";
-  if (room.winner) return "finished";
-  return hasReservations(room) &&
-    room.players.length === config.game.players &&
-    room.players.every(available)
-    ? "playing"
-    : "paused";
+  const rules = [
+    { matches: room.round === 0, phase: "lobby" },
+    { matches: room.winner !== null, phase: "finished" },
+    {
+      matches:
+        room.players.length === config.game.players &&
+        hasReservations(room) &&
+        room.players.every(available),
+      phase: "playing",
+    },
+  ] as const;
+  return rules.find(({ matches }) => matches)?.phase ?? "paused";
 }
 export function expireSeats(room: Room, now: number) {
   room.players.filter(isHuman).forEach((player) => {
-    if (player.connection && player.deadline <= now) {
+    if (player.connection !== null && player.deadline <= now) {
       player.rematch = false;
       player.connection = null;
       player.deadline += config.connection.resumeGraceMs;
       room.version++;
     }
-    if (player.secret && player.deadline <= now) {
+    if (player.secret !== "" && player.deadline <= now) {
       player.secret = "";
       room.version++;
     }
   });
-  if (!room.round)
-    room.players = room.players.filter(
-      (seat) => !isHuman(seat) || !!seat.secret,
-    );
+  if (room.round === 0)
+    room.players = room.players.filter((seat) => !isVacant(seat));
   room.hostSeatId = hostSeat(room)?.id;
 }
-export function fillComputers(room: Room) {
-  const names = ["Cat", "Frog", "Panda", "Bunny"];
-  for (let index = 0; index < config.game.players; index++) {
-    const previous = room.players[index];
-    if (previous && (!isHuman(previous) || previous.secret)) continue;
-    room.players[index] = {
-      id: randomUUID(),
-      kind: "computer",
-      name: names[index],
-      title: null,
-      hand: [],
-      wins: 0,
-      rematch: false,
-      target: null,
-    };
-  }
+
+const computerNames = ["Cat", "Frog", "Panda", "Bunny"];
+function computerSeat(index: number): ComputerSeat {
+  return {
+    id: randomUUID(),
+    kind: "computer",
+    name: computerNames[index],
+    title: null,
+    hand: [],
+    wins: 0,
+    rematch: false,
+    target: null,
+  };
 }
+
+export function fillComputers(room: Room) {
+  room.players = Array.from({ length: config.game.players }, (_, index) => {
+    const seat = room.players[index];
+    return seat === undefined || isVacant(seat) ? computerSeat(index) : seat;
+  });
+}
+
+function admissionIndex(room: Room) {
+  const { players } = room;
+  const betweenRounds = room.round === 0 || room.winner !== null;
+  const previous =
+    players.find(isVacant) ??
+    (betweenRounds ? players.find(isComputer) : undefined);
+  const index =
+    previous === undefined ? players.length : players.indexOf(previous);
+  if (index < config.game.players) return index;
+  if (players.some(isComputer))
+    throw new GameError(
+      "ROUND_IN_PROGRESS",
+      "Round in progress. Try joining after this round.",
+    );
+  throw new GameError("ROOM_FULL", "Room is full");
+}
+
 export function admit(room: Room, name: string, token: string, now: number) {
   if (room.mode === "solo" && hasReservations(room))
     throw new GameError(
       "SOLO_ROOM",
       "This is a solo game. Create a friends room to play together.",
     );
-  const vacant = room.players.findIndex(
-    (seat) => isHuman(seat) && !seat.secret,
-  );
-  const replaceable =
-    !room.round || room.winner
-      ? room.players.findIndex((seat) => !isHuman(seat))
-      : -1;
-  const index = vacant >= 0 ? vacant : replaceable;
-  if (index < 0 && room.players.length >= config.game.players) {
-    if (room.players.some((seat) => !isHuman(seat)))
-      throw new GameError(
-        "ROUND_IN_PROGRESS",
-        "Round in progress. Try joining after this round.",
-      );
-    throw new GameError("ROOM_FULL", "Room is full");
-  }
+  const index = admissionIndex(room);
   const previous = room.players[index];
   const seat: HumanSeat = {
     id: randomUUID(),
@@ -166,13 +190,13 @@ export function admit(room: Room, name: string, token: string, now: number) {
     secret: digest(token),
     connection: null,
     deadline: now + config.connection.resumeGraceMs,
-    title: previous && isHuman(previous) ? previous.title : null,
+    title: previous?.kind === "computer" ? null : (previous?.title ?? null),
     hand: previous?.hand ?? [],
     wins: 0,
     rematch: false,
   };
-  if (previous) room.players[index] = seat;
-  else room.players.push(seat);
+  room.players[index] = seat;
+  if (room.mode === "solo") fillComputers(room);
   room.hostSeatId = hostSeat(room)?.id;
   room.version++;
   return seat;
@@ -185,7 +209,7 @@ export function attach(
 ) {
   const secret = digest(token);
   const seat = humans(room).find((player) => player.secret === secret);
-  if (!seat || seat.deadline <= now)
+  if (seat === undefined || seat.deadline <= now)
     throw new GameError("SESSION_EXPIRED", "Session expired");
   seat.connection = connection;
   seat.deadline = now + config.connection.leaseMs;
@@ -199,7 +223,7 @@ export function detach(
   leave = false,
 ) {
   const seat = humans(room).find((player) => player.connection === connection);
-  if (!seat) return;
+  if (seat === undefined) return;
   seat.connection = null;
   seat.rematch = false;
   seat.deadline = leave ? now : now + config.connection.resumeGraceMs;

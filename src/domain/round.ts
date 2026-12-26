@@ -2,7 +2,7 @@ import Deck from "./deck";
 import {
   Room,
   Seat,
-  isHuman,
+  isComputer,
   humans,
   humansReady,
   fillComputers,
@@ -33,18 +33,22 @@ export type Action =
 export type Command = Action & { round: number; version: number };
 const normalized = (title: string) => title.normalize("NFKC").toLowerCase();
 
+function humanTitles(room: Room) {
+  return new Set(
+    humans(room).flatMap(({ title }) =>
+      title === null ? [] : [normalized(title)],
+    ),
+  );
+}
+
 function deal(room: Room) {
-  const used = new Set(humans(room).map((seat) => normalized(seat.title!)));
-  room.players
-    .filter((seat) => !isHuman(seat))
-    .forEach((seat) => {
-      const title = computerTitles.find(
-        (candidate) => !used.has(normalized(candidate)),
-      )!;
-      seat.title = title;
-      used.add(normalized(title));
-      if (!isHuman(seat)) seat.target = null;
-    });
+  fillComputers(room);
+  const used = humanTitles(room);
+  const titles = computerTitles.filter((title) => !used.has(normalized(title)));
+  room.players.filter(isComputer).forEach((seat, index) => {
+    seat.title = titles[index];
+    seat.target = null;
+  });
   const cards = deck.createDeck(room.players.map((player) => player.title!));
   deck.shuffleDeck(cards);
   const hands = deck.dealHands(cards, config.game.players);
@@ -61,7 +65,7 @@ function deal(room: Room) {
 }
 export function startIfReady(room: Room) {
   if (
-    !room.round &&
+    room.round === 0 &&
     room.players.length === config.game.players &&
     humansReady(room)
   )
@@ -72,42 +76,34 @@ function requirePlaying(room: Room) {
     throw new GameError("GAME_NOT_PLAYING", "Game is not in progress");
 }
 function submitTitle(room: Room, seat: Seat, title: string) {
-  if ((room.round && !room.winner) || seat.title)
+  if ((room.round > 0 && room.winner === null) || seat.title !== null)
     throw new GameError("TITLE_SUBMITTED", "Title already submitted");
   const value = text(title, "Title");
-  if (
-    humans(room).some(
-      (player) =>
-        player.title && normalized(player.title) === normalized(value),
-    )
-  )
+  if (humanTitles(room).has(normalized(value)))
     throw new GameError("TITLE_TAKEN", "Title taken. Choose another");
   seat.title = value;
   startIfReady(room);
 }
 function startNow(room: Room, seat: Seat) {
-  if (!isHuman(seat) || hostSeat(room)?.id !== seat.id)
+  if (hostSeat(room) !== seat)
     throw new GameError("HOST_REQUIRED", "Only the host can start the round");
-  if (room.round)
+  if (room.round > 0)
     throw new GameError("ROUND_IN_PROGRESS", "Round is already in progress");
   if (!humansReady(room))
     throw new GameError(
       "PLAYERS_NOT_READY",
       "Wait for everyone to connect and write their slip",
     );
-  fillComputers(room);
   deal(room);
 }
 function vote(room: Room, seat: Seat, ready: boolean) {
-  if (!room.winner)
+  if (room.winner === null)
     throw new GameError("ROUND_IN_PROGRESS", "Round is still in progress");
-  if (!seat.title)
+  if (seat.title === null)
     throw new GameError("PLAYERS_NOT_READY", "Choose your slip before voting");
   seat.rematch = ready;
-  if (humansReady(room) && humans(room).every((player) => player.rematch)) {
-    fillComputers(room);
+  if (humansReady(room) && humans(room).every((player) => player.rematch))
     deal(room);
-  }
 }
 function claim(room: Room, seat: Seat, index: number) {
   requirePlaying(room);
@@ -133,7 +129,8 @@ function pass(room: Room, seat: Seat, index: number, cardId: string) {
 export function actForSeat(room: Room, seatId: string, command: Command) {
   const index = room.players.findIndex((player) => player.id === seatId);
   const seat = room.players[index];
-  if (!seat) throw new GameError("SESSION_EXPIRED", "Session expired");
+  if (seat === undefined)
+    throw new GameError("SESSION_EXPIRED", "Session expired");
   const acceptsOlderVersion = ["submit_title", "rematch"].includes(
     command.type,
   );
@@ -166,6 +163,7 @@ export function actForSeat(room: Room, seatId: string, command: Command) {
 }
 export function act(room: Room, connection: string, command: Command) {
   const seat = humans(room).find((player) => player.connection === connection);
-  if (!seat) throw new GameError("SESSION_EXPIRED", "Session expired");
+  if (seat === undefined)
+    throw new GameError("SESSION_EXPIRED", "Session expired");
   actForSeat(room, seat.id, command);
 }

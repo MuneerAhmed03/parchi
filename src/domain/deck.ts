@@ -25,7 +25,7 @@ export default class Deck {
     );
   }
 
-  verifyWin(hand: Chit[]): boolean {
+  verifyWin(hand: readonly Chit[]): boolean {
     return (
       hand.length === config.game.cardsPerHand &&
       hand.every((chit) => chit.title === hand[0].title)

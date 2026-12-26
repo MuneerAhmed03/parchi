@@ -82,7 +82,9 @@ export class RoomService {
     return this.store.update(roomId, (room, now) => {
       room.players
         .filter(isHuman)
-        .filter((seat) => seat.connection && responsive.has(seat.connection))
+        .filter(
+          (seat) => seat.connection !== null && responsive.has(seat.connection),
+        )
         .forEach((seat) => {
           seat.deadline = now + config.connection.leaseMs;
         });

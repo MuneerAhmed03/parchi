@@ -5,7 +5,6 @@ const {
   admit,
   attach,
   detach,
-  fillComputers,
   phase,
   expireSeats,
   hasReservations,
@@ -16,6 +15,7 @@ const { view } = require("../../dist/domain/snapshot");
 const {
   chooseComputerAction,
   planComputers,
+  nextComputerTask,
   runComputer,
 } = require("../../dist/domain/computer");
 const { config } = require("../../dist/config");
@@ -27,7 +27,6 @@ function table(count = 1, solo = false) {
     admit(room, `Human ${i}`, `token${i}`, 0);
     attach(room, `token${i}`, `connection${i}`, 0);
   }
-  if (solo) fillComputers(room);
   return room;
 }
 function command(room, type, rest = {}, index = 0) {
@@ -189,4 +188,29 @@ test("computers never hold a room alive and host passes to a remaining human; le
   detach(room, "connection1", 2, true);
   expireSeats(room, config.connection.resumeGraceMs * 2);
   assert.equal(hasReservations(room), false);
+});
+
+test("the earliest computer deadline wins, preserving seat order for ties", () => {
+  const room = newRoom("ABCDE");
+  assert.equal(nextComputerTask(room), undefined);
+  room.computerTasks = [
+    { seatId: "late", dueAt: 20 },
+    { seatId: "first", dueAt: 10 },
+    { seatId: "second", dueAt: 10 },
+  ];
+  assert.equal(nextComputerTask(room).seatId, "first");
+  assert.equal(room.computerTasks[0].seatId, "late");
+});
+
+test("a friend takes a vacant human seat before replacing a computer", () => {
+  const room = table(2);
+  start(room);
+  room.players[0].hand = cards("A", "A", "A", "A");
+  command(room, "claim_win");
+  detach(room, "connection1", 1, true);
+  const computers = room.players.slice(2);
+  const friend = admit(room, "Friend", "friend", 2);
+  assert.equal(room.players[1], friend);
+  assert.equal(friend.title, "Title 1");
+  assert.deepEqual(room.players.slice(2), computers);
 });

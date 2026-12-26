@@ -1,9 +1,8 @@
-import { config } from "../config";
 import {
   Room,
   RoomMode,
   ComputerTask,
-  isHuman,
+  renewLeases,
   attach,
   detach,
   text,
@@ -79,15 +78,8 @@ export class RoomService {
   }
 
   renewLeases(roomId: string, responsive: ReadonlySet<string>) {
-    return this.store.update(roomId, (room, now) => {
-      room.players
-        .filter(isHuman)
-        .filter(
-          (seat) => seat.connection !== null && responsive.has(seat.connection),
-        )
-        .forEach((seat) => {
-          seat.deadline = now + config.connection.leaseMs;
-        });
-    });
+    return this.store.update(roomId, (room, now) =>
+      renewLeases(room, responsive, now),
+    );
   }
 }

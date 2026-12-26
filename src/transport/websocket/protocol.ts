@@ -1,5 +1,5 @@
 import { GameError } from "../../domain/errors";
-import { Command } from "../../domain/round";
+import { Action, Command } from "../../domain/round";
 import { text } from "../../domain/room";
 
 export function fields(
@@ -47,40 +47,53 @@ export function parseFrame(raw: string) {
   return parseCommand(value);
 }
 
-function parseCommand(value: Record<string, unknown>): Command {
-  const keys = ["type", "version", "round"];
-  const { type, round, version } = value ?? {};
-  if (
-    typeof round !== "number" ||
-    typeof version !== "number" ||
-    !Number.isSafeInteger(round) ||
-    !Number.isSafeInteger(version) ||
-    round < 0 ||
-    version < 0
-  )
-    throw new GameError("INVALID_VERSION", "Invalid game version");
-  if (type === "submit_title") {
-    fields(value, [...keys, "title"]);
-    return { type, round, version, title: text(value.title, "Title") };
-  }
-  if (type === "play_card") {
-    fields(value, [...keys, "cardId"]);
-    if (
-      typeof value.cardId !== "string" ||
-      !value.cardId ||
-      value.cardId.length > 40
-    )
+export type Frame = ReturnType<typeof parseFrame>;
+
+type Payload = Record<string, unknown>;
+const commandKeys = ["type", "version", "round"];
+const isVersion = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+const actions = {
+  submit_title(value) {
+    fields(value, [...commandKeys, "title"]);
+    return { type: "submit_title", title: text(value.title, "Title") };
+  },
+  play_card(value) {
+    fields(value, [...commandKeys, "cardId"]);
+    const { cardId } = value;
+    if (typeof cardId !== "string" || !cardId || cardId.length > 40)
       throw new GameError("INVALID_CARD", "Invalid card");
-    return { type, round, version, cardId: value.cardId };
-  }
-  if (type === "rematch") {
-    fields(value, [...keys, "ready"]);
+    return { type: "play_card", cardId };
+  },
+  rematch(value) {
+    fields(value, [...commandKeys, "ready"]);
     if (typeof value.ready !== "boolean")
       throw new GameError("INVALID_VOTE", "Invalid vote");
-    return { type, round, version, ready: value.ready };
+    return { type: "rematch", ready: value.ready };
+  },
+  start_round(value) {
+    fields(value, commandKeys);
+    return { type: "start_round" };
+  },
+  claim_win(value) {
+    fields(value, commandKeys);
+    return { type: "claim_win" };
+  },
+} satisfies {
+  [K in Action["type"]]: (value: Payload) => Extract<Action, { type: K }>;
+};
+
+const knownAction = (type: unknown): type is Action["type"] =>
+  typeof type === "string" && Object.hasOwn(actions, type);
+
+function parseCommand(value: Payload): Command {
+  const { type, round, version } = value ?? {};
+  if (!isVersion(round) || !isVersion(version))
+    throw new GameError("INVALID_VERSION", "Invalid game version");
+  if (!knownAction(type)) {
+    fields(value, commandKeys);
+    throw new GameError("UNKNOWN_COMMAND", "Unknown command");
   }
-  fields(value, keys);
-  if (type === "start_round") return { type, round, version };
-  if (type === "claim_win") return { type, round, version };
-  throw new GameError("UNKNOWN_COMMAND", "Unknown command");
+  return { ...actions[type](value), round, version };
 }

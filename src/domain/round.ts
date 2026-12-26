@@ -3,6 +3,8 @@ import {
   Room,
   Seat,
   isComputer,
+  isReserved,
+  betweenRounds,
   humans,
   humansReady,
   fillComputers,
@@ -76,7 +78,7 @@ function requirePlaying(room: Room) {
     throw new GameError("GAME_NOT_PLAYING", "Game is not in progress");
 }
 function submitTitle(room: Room, seat: Seat, title: string) {
-  if ((room.round > 0 && room.winner === null) || seat.title !== null)
+  if (!betweenRounds(room) || seat.title !== null)
     throw new GameError("TITLE_SUBMITTED", "Title already submitted");
   const value = text(title, "Title");
   if (humanTitles(room).has(normalized(value)))
@@ -125,45 +127,48 @@ function pass(room: Room, seat: Seat, index: number, cardId: string) {
   room.players[room.turn].hand.push(seat.hand.splice(cardIndex, 1)[0]);
 }
 
-// Both authenticated humans and the trusted scheduler use the same game rules.
-export function actForSeat(room: Room, seatId: string, command: Command) {
-  const index = room.players.findIndex((player) => player.id === seatId);
-  const seat = room.players[index];
-  if (seat === undefined)
-    throw new GameError("SESSION_EXPIRED", "Session expired");
-  const acceptsOlderVersion = ["submit_title", "rematch"].includes(
-    command.type,
+// Title submissions and votes can arrive concurrently within the same round.
+function acceptsVersion(room: Room, command: Command) {
+  const concurrent =
+    command.type === "submit_title" || command.type === "rematch";
+  return (
+    command.round === room.round &&
+    (concurrent
+      ? command.version <= room.version
+      : command.version === room.version)
   );
-  if (
-    command.round !== room.round ||
-    command.version > room.version ||
-    (!acceptsOlderVersion && command.version !== room.version)
-  )
-    throw new GameError("STALE_VERSION", "Game changed. Please try again");
+}
+
+function applyCommand(room: Room, seat: Seat, index: number, command: Command) {
   switch (command.type) {
     case "submit_title":
-      submitTitle(room, seat, command.title);
-      break;
+      return submitTitle(room, seat, command.title);
     case "start_round":
-      startNow(room, seat);
-      break;
+      return startNow(room, seat);
     case "rematch":
-      vote(room, seat, command.ready);
-      break;
+      return vote(room, seat, command.ready);
     case "claim_win":
-      claim(room, seat, index);
-      break;
+      return claim(room, seat, index);
     case "play_card":
-      pass(room, seat, index, command.cardId);
-      break;
+      return pass(room, seat, index, command.cardId);
     default:
       throw new GameError("UNKNOWN_COMMAND", "Unknown command");
   }
+}
+
+// Both authenticated humans and the trusted scheduler use the same game rules.
+export function actForSeat(room: Room, index: number, command: Command) {
+  const seat = room.players[index];
+  if (!seat) throw new GameError("SESSION_EXPIRED", "Session expired");
+  if (!acceptsVersion(room, command))
+    throw new GameError("STALE_VERSION", "Game changed. Please try again");
+  applyCommand(room, seat, index, command);
   room.version++;
 }
+
 export function act(room: Room, connection: string, command: Command) {
-  const seat = humans(room).find((player) => player.connection === connection);
-  if (seat === undefined)
-    throw new GameError("SESSION_EXPIRED", "Session expired");
-  actForSeat(room, seat.id, command);
+  const index = room.players.findIndex(
+    (seat) => isReserved(seat) && seat.connection === connection,
+  );
+  actForSeat(room, index, command);
 }

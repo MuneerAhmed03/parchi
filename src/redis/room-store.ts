@@ -36,6 +36,14 @@ function readRoomState(original: string | null, now: number) {
   return { original, room, version };
 }
 
+type Entry = {
+  name: string;
+  requested?: string;
+  requestId: string;
+  mode: RoomMode;
+  receipt: string;
+};
+
 function restoreSession(receipt: string, requestId: string): Reservation {
   const { roomId, salt } = JSON.parse(receipt);
   return { session: { roomId, token: digest(requestId + salt) } };
@@ -74,14 +82,14 @@ export class RoomStore implements RoomRepository {
   ) {
     if (!/^[a-f0-9]{64}$/.test(requestId))
       throw new GameError("INVALID_REQUEST_ID", "Invalid request ID");
+    // Preserve existing friends-room receipt keys across upgrades.
     const identity =
       mode === "friends"
         ? [requestId, name, requested]
         : [requestId, name, requested, mode];
     const receipt = `parchi:entry:${digest(JSON.stringify(identity))}`;
-    return this.retry(() =>
-      this.reserveSeat(name, requested, requestId, receipt, mode),
-    );
+    const entry = { name, requested, requestId, receipt, mode };
+    return this.retry(() => this.reserveSeat(entry));
   }
 
   /**
@@ -105,13 +113,8 @@ export class RoomStore implements RoomRepository {
     });
   }
 
-  private async reserveSeat(
-    name: string,
-    requested: string | undefined,
-    requestId: string,
-    receipt: string,
-    mode: RoomMode,
-  ): Promise<Reservation | undefined> {
+  private async reserveSeat(entry: Entry): Promise<Reservation | undefined> {
+    const { name, requested, requestId, receipt, mode } = entry;
     const id = requested ?? roomCode();
     const [original, prior] = await this.client.mGet([roomKey(id), receipt]);
     if (prior) return restoreSession(prior, requestId);

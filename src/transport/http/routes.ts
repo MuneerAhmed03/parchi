@@ -1,6 +1,6 @@
 import express, { Express } from "express";
 import cors from "cors";
-import { RoomService } from "../../application/room-service";
+import { Reservation, RoomService } from "../../application/room-service";
 import { config } from "../../config";
 import { ErrorCode, GameError } from "../../domain/errors";
 import { Room, text, roomMode } from "../../domain/room";
@@ -46,29 +46,54 @@ export function registerRoutes(app: Express, dependencies: Dependencies) {
   });
   app.use(cors({ origin, methods: ["POST"] }));
   app.use(express.json({ limit: config.http.maxBodyBytes }));
-  app.post(["/create-room", "/join-room"], async (request, response, next) => {
-    response.setHeader("Cache-Control", "no-store");
-    if (request.headers.origin !== origin) return void response.sendStatus(403);
-    if (!ready()) return void response.sendStatus(503);
-    try {
-      const create = request.path === "/create-room";
-      const keys = create ? ["playerName"] : ["roomId", "playerName"];
-      const modeProvided =
-        create && request.body && Object.hasOwn(request.body, "mode");
-      fields(request.body, modeProvided ? [...keys, "mode"] : keys);
-      const name = text(request.body.playerName, "Name");
-      const { room, session } = await rooms.join(
-        name,
-        create ? undefined : code(request.body.roomId),
-        request.get("Idempotency-Key"),
-        roomMode(create ? request.body.mode : undefined),
+
+  function entryRoute(
+    reserve: (body: unknown, requestId?: string) => Promise<Reservation>,
+  ): express.RequestHandler {
+    return async (request, response, next) => {
+      response.setHeader("Cache-Control", "no-store");
+      if (request.headers.origin !== origin)
+        return void response.sendStatus(403);
+      if (!ready()) return void response.sendStatus(503);
+      try {
+        const { room, session } = await reserve(
+          request.body,
+          request.get("Idempotency-Key"),
+        );
+        if (room) onRoomChanged(room);
+        response.json(session);
+      } catch (error) {
+        next(error);
+      }
+    };
+  }
+
+  app.post(
+    "/create-room",
+    entryRoute((body, requestId) => {
+      const withMode = Object.hasOwn(body ?? {}, "mode");
+      fields(body, withMode ? ["playerName", "mode"] : ["playerName"]);
+      return rooms.join(
+        text(body.playerName, "Name"),
+        undefined,
+        requestId,
+        roomMode(body.mode),
       );
-      if (room) onRoomChanged(room);
-      response.json(session);
-    } catch (error) {
-      next(error);
-    }
-  });
+    }),
+  );
+
+  app.post(
+    "/join-room",
+    entryRoute((body, requestId) => {
+      fields(body, ["roomId", "playerName"]);
+      return rooms.join(
+        text(body.playerName, "Name"),
+        code(body.roomId),
+        requestId,
+      );
+    }),
+  );
+
   const errors: express.ErrorRequestHandler = (
     error,
     _request,

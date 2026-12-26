@@ -2,7 +2,18 @@ import { config } from "../../config";
 import { WebSocket } from "ws";
 import { RoomService } from "../../application/room-service";
 import { Logger, errorDetails } from "../../logger";
-import { Connections, send } from "./connections";
+import { Connections, Peer, send } from "./connections";
+
+function ping(peer: Peer): string[] {
+  if (!peer.alive || peer.socket.readyState !== WebSocket.OPEN) {
+    peer.socket.terminate();
+    return [];
+  }
+  peer.alive = false;
+  peer.socket.ping();
+  send(peer.socket, { type: "heartbeat" });
+  return [peer.id];
+}
 
 export class Heartbeat {
   private timer?: ReturnType<typeof setInterval>;
@@ -25,17 +36,7 @@ export class Heartbeat {
     for (const [roomId, group] of this.connections.groups()) {
       // Slow Redis must not cause overlapping lease writes for the same room.
       if (this.pending.has(roomId)) continue;
-      const responsive = new Set<string>();
-      for (const peer of group) {
-        if (!peer.alive || peer.socket.readyState !== WebSocket.OPEN) {
-          peer.socket.terminate();
-          continue;
-        }
-        responsive.add(peer.id);
-        peer.alive = false;
-        peer.socket.ping();
-        send(peer.socket, { type: "heartbeat" });
-      }
+      const responsive = new Set([...group].flatMap(ping));
       const task = this.rooms
         .renewLeases(roomId, responsive)
         .then((room) => this.connections.broadcast(room))

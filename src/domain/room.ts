@@ -61,7 +61,7 @@ export const isHuman = (seat: Seat): seat is HumanSeat =>
 export const isComputer = (seat: Seat): seat is ComputerSeat =>
   seat.kind === "computer";
 export const isVacant = (seat: Seat) => isHuman(seat) && seat.secret === "";
-const isReserved = (seat: Seat): seat is HumanSeat =>
+export const isReserved = (seat: Seat): seat is HumanSeat =>
   isHuman(seat) && seat.secret !== "";
 export const humans = (room: Room) => room.players.filter(isReserved);
 export const hasReservations = (room: Room) => room.players.some(isReserved);
@@ -81,10 +81,17 @@ export function humansReady(room: Room) {
     )
   );
 }
-export const canStartNow = (room: Room) =>
-  room.round === 0 &&
-  humansReady(room) &&
-  humans(room).length < config.game.players;
+
+export function canStartNow(room: Room) {
+  return (
+    room.round === 0 &&
+    humans(room).length < config.game.players &&
+    humansReady(room)
+  );
+}
+
+export const betweenRounds = (room: Room) =>
+  room.round === 0 || room.winner !== null;
 
 export function text(value: unknown, label: string) {
   if (typeof value !== "string" || /[\x00-\x1f\x7f]/.test(value))
@@ -119,22 +126,49 @@ export function phase(room: Room) {
   ] as const;
   return rules.find(({ matches }) => matches)?.phase ?? "paused";
 }
+function disconnectSeat(room: Room, seat: HumanSeat, deadline: number) {
+  seat.connection = null;
+  seat.rematch = false;
+  seat.deadline = deadline;
+  room.version++;
+}
+
 export function expireSeats(room: Room, now: number) {
-  room.players.filter(isHuman).forEach((player) => {
-    if (player.connection !== null && player.deadline <= now) {
-      player.rematch = false;
-      player.connection = null;
-      player.deadline += config.connection.resumeGraceMs;
+  const overdue = humans(room).filter((seat) => seat.deadline <= now);
+  overdue
+    .filter((seat) => seat.connection !== null)
+    .forEach((seat) =>
+      disconnectSeat(
+        room,
+        seat,
+        seat.deadline + config.connection.resumeGraceMs,
+      ),
+    );
+  // A delayed sweep may cross both the lease and the reconnect deadline.
+  overdue
+    .filter((seat) => seat.deadline <= now)
+    .forEach((seat) => {
+      seat.secret = "";
       room.version++;
-    }
-    if (player.secret !== "" && player.deadline <= now) {
-      player.secret = "";
-      room.version++;
-    }
-  });
+    });
   if (room.round === 0)
     room.players = room.players.filter((seat) => !isVacant(seat));
   room.hostSeatId = hostSeat(room)?.id;
+}
+
+export function renewLeases(
+  room: Room,
+  responsive: ReadonlySet<string>,
+  now: number,
+) {
+  const deadline = now + config.connection.leaseMs;
+  humans(room)
+    .filter(
+      ({ connection }) => connection !== null && responsive.has(connection),
+    )
+    .forEach((seat) => {
+      seat.deadline = deadline;
+    });
 }
 
 const computerNames = ["Cat", "Frog", "Panda", "Bunny"];
@@ -160,10 +194,9 @@ export function fillComputers(room: Room) {
 
 function admissionIndex(room: Room) {
   const { players } = room;
-  const betweenRounds = room.round === 0 || room.winner !== null;
   const previous =
     players.find(isVacant) ??
-    (betweenRounds ? players.find(isComputer) : undefined);
+    (betweenRounds(room) ? players.find(isComputer) : undefined);
   const index =
     previous === undefined ? players.length : players.indexOf(previous);
   if (index < config.game.players) return index;
@@ -224,9 +257,10 @@ export function detach(
 ) {
   const seat = humans(room).find((player) => player.connection === connection);
   if (seat === undefined) return;
-  seat.connection = null;
-  seat.rematch = false;
-  seat.deadline = leave ? now : now + config.connection.resumeGraceMs;
-  room.version++;
+  disconnectSeat(
+    room,
+    seat,
+    leave ? now : now + config.connection.resumeGraceMs,
+  );
   expireSeats(room, now);
 }

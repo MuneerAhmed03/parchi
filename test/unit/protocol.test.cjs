@@ -27,3 +27,21 @@ test("commands have exact shapes, stable card IDs and no client-selected actor",
     assert.throws(() => parseFrame(JSON.stringify(invalid)));
   }
 });
+
+test("command decoders preserve validation errors and reject inherited names", () => {
+  const frame = { round: 1, version: 3 };
+  for (const [payload, code] of [
+    [{ type: "toString" }, "UNKNOWN_COMMAND"],
+    [{ type: "__proto__" }, "UNKNOWN_COMMAND"],
+    [{ type: ["claim_win"] }, "UNKNOWN_COMMAND"],
+    [{ type: "claim_win", seatId: "other" }, "INVALID_REQUEST"],
+    [{ type: "play_card", cardId: "" }, "INVALID_CARD"],
+    [{ type: "rematch", ready: null }, "INVALID_VOTE"],
+    [{ type: "submit_title", title: " " }, "INVALID_TEXT"],
+    [{ type: "start_round", version: 1.5 }, "INVALID_VERSION"],
+  ]) {
+    assert.throws(() => parseFrame(JSON.stringify({ ...frame, ...payload })), {
+      code,
+    });
+  }
+});

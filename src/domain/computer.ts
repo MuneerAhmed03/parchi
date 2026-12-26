@@ -76,14 +76,23 @@ function planTurn(
 ): ComputerTask | null {
   const state = signature(room, index);
   // Lease renewals and unrelated writes must preserve the original deadline.
-  const pending = room.computerTasks?.find(
-    (task) =>
-      task.seatId === seat.id &&
-      task.round === room.round &&
-      task.signature === state,
+  return (
+    room.computerTasks?.find(
+      (task) =>
+        task.seatId === seat.id &&
+        task.round === room.round &&
+        task.signature === state,
+    ) ?? createComputerTask(room, seat, index, state, now)
   );
-  if (pending !== undefined) return pending;
+}
 
+function createComputerTask(
+  room: Room,
+  seat: ComputerSeat,
+  index: number,
+  state: string,
+  now: number,
+): ComputerTask | null {
   const id = digest(
     `${room.id}:${seat.id}:${room.round}:${room.version}:${state}`,
   );
@@ -114,33 +123,26 @@ export function planComputers(room: Room, now: number) {
 
 export function nextComputerTask(room: Room) {
   return room.computerTasks?.reduce<ComputerTask | undefined>(
-    (first, task) =>
-      first === undefined || task.dueAt < first.dueAt ? task : first,
+    (first, task) => (task.dueAt < (first?.dueAt ?? Infinity) ? task : first),
     undefined,
   );
 }
 
 export function runComputer(room: Room, expected: ComputerTask, now: number) {
-  const task = room.computerTasks?.find(
-    (candidate) => candidate.id === expected.id,
+  const tasks = room.computerTasks ?? [];
+  const task = tasks.find(
+    ({ id, round, dueAt }) =>
+      id === expected.id && round === room.round && dueAt <= now,
   );
-  if (
-    task === undefined ||
-    task.dueAt > now ||
-    task.round !== room.round ||
-    phase(room) !== "playing"
-  )
-    return;
+  if (!task || phase(room) !== "playing") return;
   const index = room.players.findIndex(
     (seat) => seat.id === task.seatId && isComputer(seat),
   );
   if (index < 0 || signature(room, index) !== task.signature) return;
-  actForSeat(room, task.seatId, {
+  actForSeat(room, index, {
     ...task.action,
     round: room.round,
     version: room.version,
   });
-  room.computerTasks = room.computerTasks?.filter(
-    (candidate) => candidate.id !== task.id,
-  );
+  room.computerTasks = tasks.filter((candidate) => candidate.id !== task.id);
 }
